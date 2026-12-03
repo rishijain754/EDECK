@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stream Deck Pro — Modes &amp; Dual-OLED UX (Rough Diagram)</title>
+  <style>
+    :root {
+      --paper: #f5f5f5;
+      --paper-2: #ececec;
+      --ink: #2d3142;
+      --ink-strong: #111111;
+      --muted: #4f5d75;
+      --soft: #5a6580;
+      --rule: rgba(45, 49, 66, 0.12);
+      --rule-solid: #bfc0c0;
+      --accent: #bf4520;
+      --accent-tint: rgba(191, 69, 32, 0.08);
+      --link: #2e5aa8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 24px;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .sheet { max-width: 1040px; margin: 0 auto; }
+    .header {
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--rule-solid);
+      margin-bottom: 18px;
+    }
+    .eyebrow {
+      font-size: 10px;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--soft);
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .diagram-box {
+      background: var(--paper-2);
+      border: 1px solid var(--rule);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    svg { width: 100%; height: auto; display: block; }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="header">
+      <div class="eyebrow">UX &amp; State Machine — Rough Plan</div>
+      <h1>Multi-Mode Flow, Dual-OLED Layout &amp; Volume Overlay</h1>
+      <p class="subtitle">Default App Launcher + Mixer, SW1+SW2 Mode Switcher, OBS Mode, Custom Macros &amp; Icons</p>
+    </div>
+
+    <div class="diagram-box">
+      <svg viewBox="0 0 980 620" xmlns="http://www.w3.org/2000/svg" font-family="Inter, -apple-system, sans-serif">
+        <defs>
+          <marker id="arrow-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#2d3142" />
+          </marker>
+          <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#bf4520" />
+          </marker>
+          <marker id="arrow-link" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#2e5aa8" />
+          </marker>
+        </defs>
+
+        <!-- Start dot -->
+        <circle cx="32" cy="120" r="6" fill="#2d3142" />
+        <line x1="38" y1="120" x2="72" y2="120" stroke="#2d3142" stroke-width="1.8" marker-end="url(#arrow-ink)" />
+
+        <!-- STATE 1: DEFAULT MODE -->
+        <g transform="translate(75, 30)">
+          <rect width="270" height="210" rx="10" fill="#f5f5f5" stroke="#2d3142" stroke-width="1.8" />
+          <text x="14" y="24" font-size="13" font-weight="700" fill="#2d3142">1. Default Mode (Home)</text>
+          <text x="14" y="40" font-size="11" fill="#5a6580">Apps on OLEDs + Dual Volume</text>
+
+          <!-- OLED 1 & OLED 2 -->
+          <rect x="14" y="52" width="114" height="58" rx="6" fill="#2d3142" />
+          <text x="71" y="75" font-size="11" font-weight="600" fill="#f5f5f5" text-anchor="middle">OLED 1: App A</text>
+          <text x="71" y="94" font-size="10" fill="#bfc0c0" text-anchor="middle">[Icon] SW1 → Open</text>
+
+          <rect x="142" y="52" width="114" height="58" rx="6" fill="#2d3142" />
+          <text x="199" y="75" font-size="11" font-weight="600" fill="#f5f5f5" text-anchor="middle">OLED 2: App B</text>
+          <text x="199" y="94" font-size="10" fill="#bfc0c0" text-anchor="middle">[Icon] SW2 → Open</text>
+
+          <!-- Encoders -->
+          <text x="14" y="132" font-size="11" fill="#2d3142" font-weight="600">ENC1 (Left):</text>
+          <text x="90" y="132" font-size="11" fill="#4f5d75">Overall Vol | Press: Mute</text>
+          <text x="14" y="152" font-size="11" fill="#2d3142" font-weight="600">ENC2 (Right):</text>
+          <text x="96" y="152" font-size="11" fill="#4f5d75">App Vol | Press: Next App</text>
+          <text x="14" y="176" font-size="10.5" fill="#2e5aa8" font-weight="600">Turn ENC1/2 → Volume Overlay (1.5s)</text>
+          <text x="14" y="194" font-size="10.5" fill="#bf4520" font-weight="600">SW1 + SW2 together → Mode Select</text>
+        </g>
+
+        <!-- Transition: Default -> Mode Select -->
+        <path d="M 345 120 L 428 120" stroke="#bf4520" stroke-width="2" fill="none" marker-end="url(#arrow-accent)" />
+        <text x="386" y="108" font-size="10.5" font-weight="600" fill="#bf4520" text-anchor="middle">SW1 + SW2</text>
+
+        <!-- STATE 2: MODE SELECT (Focal) -->
+        <g transform="translate(432, 30)">
+          <rect width="270" height="210" rx="10" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="2" />
+          <text x="14" y="24" font-size="13" font-weight="700" fill="#bf4520">2. Mode Select</text>
+          <text x="14" y="40" font-size="11" fill="#5a6580">Preview + Scrollable List</text>
+
+          <rect x="14" y="52" width="114" height="58" rx="6" fill="#2d3142" />
+          <text x="71" y="75" font-size="11" font-weight="600" fill="#f5f5f5" text-anchor="middle">OLED 1: Preview</text>
+          <text x="71" y="94" font-size="10" fill="#f08a59" text-anchor="middle">[Mode Icon + Name]</text>
+
+          <rect x="142" y="52" width="114" height="58" rx="6" fill="#2d3142" />
+          <text x="199" y="71" font-size="10" fill="#bfc0c0" text-anchor="middle">  Default</text>
+          <text x="199" y="85" font-size="10.5" font-weight="700" fill="#f08a59" text-anchor="middle">&gt; OBS Mode</text>
+          <text x="199" y="99" font-size="10" fill="#bfc0c0" text-anchor="middle">  Custom Macros</text>
+
+          <text x="14" y="136" font-size="11" fill="#2d3142" font-weight="600">ENC1 Rotate:</text>
+          <text x="92" y="136" font-size="11" fill="#4f5d75">Scroll mode list</text>
+          <text x="14" y="156" font-size="11" fill="#2d3142" font-weight="600">ENC2 Press:</text>
+          <text x="92" y="156" font-size="11" fill="#bf4520" font-weight="600">Confirm &amp; switch mode</text>
+          <text x="14" y="182" font-size="10.5" fill="#5a6580">SW1 + SW2 → Cancel back</text>
+        </g>
+
+        <!-- Volume Overlay Popout (from Default) -->
+        <g transform="translate(75, 290)">
+          <rect width="270" height="120" rx="10" fill="#f5f5f5" stroke="#2e5aa8" stroke-width="1.6" stroke-dasharray="5,3" />
+          <text x="14" y="24" font-size="12.5" font-weight="700" fill="#2e5aa8">Volume Slider Overlay (Transient)</text>
+          <text x="14" y="42" font-size="11" fill="#4f5d75">Only shown while changing volume</text>
+          <rect x="14" y="54" width="242" height="32" rx="5" fill="#2d3142" />
+          <rect x="24" y="66" width="150" height="8" rx="4" fill="#f08a59" />
+          <rect x="174" y="66" width="52" height="8" rx="4" fill="#4f5d75" />
+          <text x="236" y="74" font-size="10" fill="#f5f5f5" text-anchor="end">74%</text>
+          <text x="14" y="106" font-size="10.5" fill="#5a6580">Timeout (~1.5s idle) → restores App/Macro</text>
+        </g>
+        <path d="M 165 240 L 165 286" stroke="#2e5aa8" stroke-width="1.6" fill="none" marker-end="url(#arrow-link)" />
+        <path d="M 255 290 L 255 244" stroke="#2e5aa8" stroke-width="1.6" stroke-dasharray="4,3" fill="none" marker-end="url(#arrow-link)" />
+
+        <!-- STATE 3: OBS MODE -->
+        <g transform="translate(432, 290)">
+          <rect width="250" height="125" rx="10" fill="#f5f5f5" stroke="#2d3142" stroke-width="1.6" />
+          <text x="14" y="24" font-size="13" font-weight="700" fill="#2d3142">3. OBS Mode</text>
+          <text x="14" y="44" font-size="11" fill="#4f5d75">SW1 / SW2: Record / Stream / Scene</text>
+          <text x="14" y="64" font-size="11" fill="#4f5d75">ENC1: Desktop Audio (+ Mute)</text>
+          <text x="14" y="84" font-size="11" fill="#4f5d75">ENC2: Mic Gain (+ Mute)</text>
+          <text x="14" y="106" font-size="10.5" fill="#bf4520">SW1 + SW2 → Mode Select</text>
+        </g>
+
+        <!-- STATE 4: CUSTOM MACRO MODE -->
+        <g transform="translate(710, 290)">
+          <rect width="245" height="125" rx="10" fill="#f5f5f5" stroke="#2d3142" stroke-width="1.6" />
+          <text x="14" y="24" font-size="13" font-weight="700" fill="#2d3142">4. Custom Macro Mode</text>
+          <text x="14" y="44" font-size="11" fill="#4f5d75">OLED 1/2: Custom Icon + Label</text>
+          <text x="14" y="64" font-size="11" fill="#4f5d75">SW1 / SW2: Run Hotkey / App / URL</text>
+          <text x="14" y="84" font-size="11" fill="#4f5d75">ENC1 / ENC2: Page or Volume</text>
+          <text x="14" y="106" font-size="10.5" fill="#bf4520">SW1 + SW2 → Mode Select</text>
+        </g>
+
+        <!-- Mode Select -> OBS & Custom Macro -->
+        <path d="M 555 240 L 555 286" stroke="#2d3142" stroke-width="1.6" fill="none" marker-end="url(#arrow-ink)" />
+        <path d="M 650 240 L 790 286" stroke="#2d3142" stroke-width="1.6" fill="none" marker-end="url(#arrow-ink)" />
+        <text x="690" y="258" font-size="10" fill="#4f5d75">ENC2 Press</text>
+
+        <!-- COMPANION WEB CONFIG FLOW (Bottom) -->
+        <g transform="translate(75, 455)">
+          <rect width="880" height="135" rx="10" fill="#f5f5f5" stroke="#bfc0c0" stroke-width="1.5" />
+          <text x="16" y="26" font-size="13" font-weight="700" fill="#2d3142">Rust Companion + Web Config UI (127.0.0.1:8766)</text>
+          <text x="16" y="46" font-size="11.5" fill="#4f5d75">1. User uploads PNG/SVG icon + defines Macro (app launch, keystroke, URL, OBS action) in Web UI</text>
+          <text x="16" y="68" font-size="11.5" fill="#4f5d75">2. Companion converts image → 1-bit monochrome bitmap (e.g. 32×32 = 128 bytes) &amp; saves to config.toml</text>
+          <text x="16" y="90" font-size="11.5" fill="#4f5d75">3. On connect / mode change, Companion sends icon bitmap + label over USB Serial / BLE to ESP32-S3</text>
+          <text x="16" y="112" font-size="11.5" fill="#2e5aa8" font-weight="600">4. ESP32-S3 caches bitmaps in RAM/NVS and renders them on OLED 1 / OLED 2 with zero host latency</text>
+        </g>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

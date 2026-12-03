@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stream-deck-pro-wifi.local/protocol/schema.json",
+  "title": "Stream Deck Pro WiFi WebSocket Protocol",
+  "description": "JSON-over-WebSocket message schema between the PC companion (ws://<host>:8765/ws, mDNS _streamdeck._tcp.local) and the ESP32-S3 controller.",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/mode_change" },
+    { "$ref": "#/$defs/vol_update" },
+    { "$ref": "#/$defs/mixer_list" },
+    { "$ref": "#/$defs/slot_config" },
+    { "$ref": "#/$defs/pong" },
+    { "$ref": "#/$defs/hello" },
+    { "$ref": "#/$defs/input_delta" },
+    { "$ref": "#/$defs/button_press" },
+    { "$ref": "#/$defs/mode_override" },
+    { "$ref": "#/$defs/select_mixer" },
+    { "$ref": "#/$defs/ping" }
+  ],
+  "$defs": {
+    "mode": {
+      "type": "string",
+      "enum": ["mixer", "spotify", "obs", "system", "custom"]
+    },
+    "channel": {
+      "type": "integer",
+      "enum": [1, 2]
+    },
+    "percentage": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "encoder_state": {
+      "type": "object",
+      "required": ["id", "label", "value", "muted", "icon"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "label": { "type": "string" },
+        "value": { "$ref": "#/$defs/percentage" },
+        "muted": { "type": "boolean" },
+        "icon": { "type": "string" }
+      }
+    },
+    "mixer_entry": {
+      "type": "object",
+      "required": ["id", "name", "value", "muted", "icon"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "value": { "$ref": "#/$defs/percentage" },
+        "muted": { "type": "boolean" },
+        "icon": { "type": "string" }
+      }
+    },
+    "mode_change": {
+      "type": "object",
+      "description": "PC -> ESP32: Synchronizes active mode, manual override flag, both encoder channels, and mixer pagination state.",
+      "required": ["type", "mode", "manual", "enc1", "enc2", "mixer_index", "mixer_count"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "mode_change" },
+        "mode": { "$ref": "#/$defs/mode" },
+        "manual": { "type": "boolean" },
+        "enc1": { "$ref": "#/$defs/encoder_state" },
+        "enc2": { "$ref": "#/$defs/encoder_state" },
+        "mixer_index": { "type": "integer", "minimum": 0 },
+        "mixer_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "vol_update": {
+      "type": "object",
+      "description": "PC -> ESP32: Updates a single channel's volume/brightness, mute state, app label, and icon.",
+      "required": ["type", "channel", "value", "muted", "app", "icon"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "vol_update" },
+        "channel": { "$ref": "#/$defs/channel" },
+        "value": { "$ref": "#/$defs/percentage" },
+        "muted": { "type": "boolean" },
+        "app": { "type": "string" },
+        "icon": { "type": "string" }
+      }
+    },
+    "mixer_list": {
+      "type": "object",
+      "description": "PC -> ESP32: Full list of active PC audio mixers and the currently selected mixer index.",
+      "required": ["type", "mixers", "active_index"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "mixer_list" },
+        "mixers": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/mixer_entry" }
+        },
+        "active_index": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "slot_config": {
+      "type": "object",
+      "description": "PC -> ESP32: Configures a mode slot (1 or 2) label and optional 32x32 1-bit monochrome bitmap (128 bytes base64).",
+      "required": ["type", "mode", "slot", "label", "bitmap"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "slot_config" },
+        "mode": {
+          "type": "string",
+          "enum": ["default", "obs", "custom"]
+        },
+        "slot": { "$ref": "#/$defs/channel" },
+        "label": { "type": "string" },
+        "bitmap": { "type": "string" }
+      }
+    },
+    "pong": {
+      "type": "object",
+      "description": "PC -> ESP32: Heartbeat response to ping.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "pong" }
+      }
+    },
+    "hello": {
+      "type": "object",
+      "description": "ESP32 -> PC: Initial handshake sent after WebSocket connection is established.",
+      "required": ["type", "device", "fw"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "hello" },
+        "device": { "type": "string" },
+        "fw": { "type": "string" }
+      }
+    },
+    "input_delta": {
+      "type": "object",
+      "description": "ESP32 -> PC: Rotary encoder rotation delta on channel 1 or 2.",
+      "required": ["type", "channel", "delta", "mode", "manual"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "input_delta" },
+        "channel": { "$ref": "#/$defs/channel" },
+        "delta": { "type": "integer" },
+        "mode": { "$ref": "#/$defs/mode" },
+        "manual": { "type": "boolean" }
+      }
+    },
+    "button_press": {
+      "type": "object",
+      "description": "ESP32 -> PC: Short or long press event on an encoder switch or momentary switch.",
+      "required": ["type", "target", "press", "mode", "manual"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "button_press" },
+        "target": {
+          "type": "string",
+          "enum": ["enc1", "enc2", "sw1", "sw2"]
+        },
+        "press": {
+          "type": "string",
+          "enum": ["short", "long"]
+        },
+        "mode": { "$ref": "#/$defs/mode" },
+        "manual": { "type": "boolean" }
+      }
+    },
+    "mode_override": {
+      "type": "object",
+      "description": "ESP32 -> PC: Toggles or sets manual mode override and target mode.",
+      "required": ["type", "manual", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "mode_override" },
+        "manual": { "type": "boolean" },
+        "mode": { "$ref": "#/$defs/mode" }
+      }
+    },
+    "select_mixer": {
+      "type": "object",
+      "description": "ESP32 -> PC: Cycles or jumps to an active PC audio mixer.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "select_mixer" },
+        "direction": {
+          "type": "string",
+          "enum": ["next", "prev"]
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "oneOf": [
+        { "required": ["direction"] },
+        { "required": ["index"] }
+      ]
+    },
+    "ping": {
+      "type": "object",
+      "description": "ESP32 -> PC: Heartbeat request.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "ping" }
+      }
+    }
+  }
+}

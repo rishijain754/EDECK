@@ -1,0 +1,4 @@
+companion/target/
+companion/config.toml
+.DS_Store
+*.bak
