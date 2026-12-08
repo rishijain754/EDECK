@@ -9,12 +9,15 @@
     { "$ref": "#/$defs/vol_update" },
     { "$ref": "#/$defs/mixer_list" },
     { "$ref": "#/$defs/slot_config" },
+    { "$ref": "#/$defs/display_cfg" },
+    { "$ref": "#/$defs/input_cfg" },
     { "$ref": "#/$defs/pong" },
     { "$ref": "#/$defs/hello" },
     { "$ref": "#/$defs/input_delta" },
     { "$ref": "#/$defs/button_press" },
     { "$ref": "#/$defs/mode_override" },
     { "$ref": "#/$defs/select_mixer" },
+    { "$ref": "#/$defs/launch_app" },
     { "$ref": "#/$defs/ping" }
   ],
   "$defs": {
@@ -107,11 +110,46 @@
         "type": { "const": "slot_config" },
         "mode": {
           "type": "string",
-          "enum": ["default", "obs", "custom"]
+          "enum": ["default", "mixer", "obs", "custom", "spotify", "system"]
         },
         "slot": { "$ref": "#/$defs/channel" },
         "label": { "type": "string" },
         "bitmap": { "type": "string" }
+      }
+    },
+    "display_cfg": {
+      "type": "object",
+      "description": "PC -> ESP32: Display theme, per-OLED layout, inversion, overlay timeout, dim/off timers, and pixel shift.",
+      "required": ["type", "theme", "layout1", "layout2", "invert1", "invert2", "overlay_ms", "dim_sec", "off_sec", "pixel_shift"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "display_cfg" },
+        "theme": { "type": "string", "enum": ["minimal", "bold", "retro", "compact"] },
+        "layout1": { "type": "string", "enum": ["icon_label", "big_value", "h_slider", "v_bar", "list", "grid_2"] },
+        "layout2": { "type": "string", "enum": ["icon_label", "big_value", "h_slider", "v_bar", "list", "grid_2"] },
+        "invert1": { "type": "boolean" },
+        "invert2": { "type": "boolean" },
+        "overlay_ms": { "type": "integer", "minimum": 500, "maximum": 5000 },
+        "dim_sec": { "type": "integer", "minimum": 0, "maximum": 3600 },
+        "off_sec": { "type": "integer", "minimum": 0, "maximum": 7200 },
+        "pixel_shift": { "type": "boolean" }
+      }
+    },
+    "input_cfg": {
+      "type": "object",
+      "description": "PC -> ESP32: Debounce, long/double press thresholds, encoder step sizes, invert flags, and acceleration.",
+      "required": ["type", "debounce_ms", "long_ms", "dbl_ms", "enc1_step", "enc2_step", "enc1_invert", "enc2_invert", "enc_accel"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "input_cfg" },
+        "debounce_ms": { "type": "integer", "minimum": 5, "maximum": 100 },
+        "long_ms": { "type": "integer", "minimum": 250, "maximum": 3000 },
+        "dbl_ms": { "type": "integer", "minimum": 120, "maximum": 800 },
+        "enc1_step": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "enc2_step": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "enc1_invert": { "type": "boolean" },
+        "enc2_invert": { "type": "boolean" },
+        "enc_accel": { "type": "boolean" }
       }
     },
     "pong": {
@@ -125,33 +163,37 @@
     },
     "hello": {
       "type": "object",
-      "description": "ESP32 -> PC: Initial handshake sent after WebSocket connection is established.",
+      "description": "ESP32 -> PC: Initial/resync handshake sent on connect or link recovery.",
       "required": ["type", "device", "fw"],
-      "additionalProperties": false,
+      "additionalProperties": true,
       "properties": {
         "type": { "const": "hello" },
         "device": { "type": "string" },
-        "fw": { "type": "string" }
+        "fw": { "type": "string" },
+        "proto": { "type": "integer", "minimum": 1 },
+        "free_heap": { "type": "integer", "minimum": 0 },
+        "seq": { "type": "integer", "minimum": 0 }
       }
     },
     "input_delta": {
       "type": "object",
       "description": "ESP32 -> PC: Rotary encoder rotation delta on channel 1 or 2.",
-      "required": ["type", "channel", "delta", "mode", "manual"],
-      "additionalProperties": false,
+      "required": ["type", "channel", "delta"],
+      "additionalProperties": true,
       "properties": {
         "type": { "const": "input_delta" },
         "channel": { "$ref": "#/$defs/channel" },
         "delta": { "type": "integer" },
         "mode": { "$ref": "#/$defs/mode" },
-        "manual": { "type": "boolean" }
+        "manual": { "type": "boolean" },
+        "seq": { "type": "integer", "minimum": 0 }
       }
     },
     "button_press": {
       "type": "object",
-      "description": "ESP32 -> PC: Short or long press event on an encoder switch or momentary switch.",
-      "required": ["type", "target", "press", "mode", "manual"],
-      "additionalProperties": false,
+      "description": "ESP32 -> PC: Short, long, or double press event on an encoder switch or momentary switch.",
+      "required": ["type", "target", "press"],
+      "additionalProperties": true,
       "properties": {
         "type": { "const": "button_press" },
         "target": {
@@ -160,28 +202,30 @@
         },
         "press": {
           "type": "string",
-          "enum": ["short", "long"]
+          "enum": ["short", "long", "double"]
         },
         "mode": { "$ref": "#/$defs/mode" },
-        "manual": { "type": "boolean" }
+        "manual": { "type": "boolean" },
+        "seq": { "type": "integer", "minimum": 0 }
       }
     },
     "mode_override": {
       "type": "object",
       "description": "ESP32 -> PC: Toggles or sets manual mode override and target mode.",
       "required": ["type", "manual", "mode"],
-      "additionalProperties": false,
+      "additionalProperties": true,
       "properties": {
         "type": { "const": "mode_override" },
         "manual": { "type": "boolean" },
-        "mode": { "$ref": "#/$defs/mode" }
+        "mode": { "$ref": "#/$defs/mode" },
+        "seq": { "type": "integer", "minimum": 0 }
       }
     },
     "select_mixer": {
       "type": "object",
       "description": "ESP32 -> PC: Cycles or jumps to an active PC audio mixer.",
       "required": ["type"],
-      "additionalProperties": false,
+      "additionalProperties": true,
       "properties": {
         "type": { "const": "select_mixer" },
         "direction": {
@@ -191,20 +235,33 @@
         "index": {
           "type": "integer",
           "minimum": 0
-        }
+        },
+        "seq": { "type": "integer", "minimum": 0 }
       },
       "oneOf": [
         { "required": ["direction"] },
         { "required": ["index"] }
       ]
     },
+    "launch_app": {
+      "type": "object",
+      "description": "ESP32 -> PC: Request to launch or focus an application.",
+      "required": ["type", "app"],
+      "additionalProperties": true,
+      "properties": {
+        "type": { "const": "launch_app" },
+        "app": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 0 }
+      }
+    },
     "ping": {
       "type": "object",
       "description": "ESP32 -> PC: Heartbeat request.",
       "required": ["type"],
-      "additionalProperties": false,
+      "additionalProperties": true,
       "properties": {
-        "type": { "const": "ping" }
+        "type": { "const": "ping" },
+        "seq": { "type": "integer", "minimum": 0 }
       }
     }
   }

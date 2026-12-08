@@ -3,6 +3,14 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
+constexpr const char* FW_VERSION        = "1.3.0";
+constexpr uint32_t HOST_LINK_TIMEOUT_MS = 6000; // no valid inbound message for this long => host not linked
+constexpr uint32_t PING_INTERVAL_MS     = 2000; // firmware ping period
+constexpr uint32_t SYNC_RETRY_MS        = 2000; // hello retry period while unsynced
+constexpr uint8_t  SYNC_MAX_ATTEMPTS    = 5;    // then stop until the link state changes
+constexpr uint32_t NVS_DEBOUNCE_MS      = 1500; // quiet period before persisting settings
+constexpr size_t   BLE_RX_MAX_BYTES     = 2048;
+
 enum class DeckMode : uint8_t {
     Mixer = 0,
     Spotify,
@@ -42,8 +50,9 @@ inline DeckMode cycle_mode(DeckMode current, int direction) {
 struct ChannelState {
     char id[32]    = "";
     char label[32] = "Master";
-    uint8_t value  = 50;
+    uint8_t value  = 0;
     bool muted     = false;
+    bool synced    = false;
     char icon[24]  = "speaker";
 };
 
@@ -113,16 +122,22 @@ struct InputTuning {
 struct DeckState {
     DeckMode mode        = DeckMode::Mixer;
     bool manual          = false;
-    ChannelState enc1    = {"master", "Master", 50, false, "speaker"};
-    ChannelState enc2    = {"mic", "Mic", 50, false, "mic"};
+    ChannelState enc1    = {"master", "Master", 0, false, false, "speaker"};
+    ChannelState enc2    = {"mic", "Mic", 0, false, false, "mic"};
     SlotConfig slots[static_cast<size_t>(DeckMode::COUNT)][2];
     DisplayConfig disp_cfg;
     InputTuning input_cfg;
     int mixer_index      = 0;
     int mixer_count      = 0;
-    bool ws_connected    = false;
+    bool ble_connected   = false;
     bool usb_connected   = false;
     bool wifi_connected  = false;
+    bool host_seen       = false;
+    uint32_t host_last_rx_ms = 0;
+    uint32_t ble_last_rx_ms  = 0;
+    uint32_t usb_last_rx_ms  = 0;
+    bool ble_host_seen   = false;
+    bool usb_host_seen   = false;
     char pc_host[64]     = "";
 };
 
@@ -141,12 +156,18 @@ enum class InboundMsgType : uint8_t {
 // Outbound JSON Builders (ESP32 -> PC)
 // ============================================================================
 
-inline String build_hello_json(const char* device, const char* fw, uint32_t free_heap = 0) {
+inline uint32_t next_outbound_seq() {
+    static uint32_t seq = 0;
+    return ++seq;
+}
+
+inline String build_hello_json(const char* device, const char* fw, uint32_t free_heap = 0, uint32_t seq = next_outbound_seq()) {
     JsonDocument doc;
     doc["type"] = "hello";
     doc["device"] = device;
     doc["fw"] = fw;
     doc["proto"] = 2;
+    doc["seq"] = seq;
     if (free_heap > 0) {
         doc["free_heap"] = free_heap;
     }
@@ -155,61 +176,57 @@ inline String build_hello_json(const char* device, const char* fw, uint32_t free
     return out;
 }
 
-inline String build_input_delta_json(uint8_t channel, int delta, DeckMode mode, bool manual) {
+inline String build_input_delta_json(uint8_t channel, int delta, DeckMode mode, bool manual, uint32_t seq = next_outbound_seq()) {
     JsonDocument doc;
     doc["type"] = "input_delta";
     doc["channel"] = channel;
     doc["delta"] = delta;
     doc["mode"] = mode_to_str(mode);
     doc["manual"] = manual;
+    doc["seq"] = seq;
     String out;
     serializeJson(doc, out);
     return out;
 }
 
-inline String build_button_press_json(const char* target, const char* press, DeckMode mode, bool manual) {
+inline String build_button_press_json(const char* target, const char* press, DeckMode mode, bool manual, uint32_t seq = next_outbound_seq()) {
     JsonDocument doc;
     doc["type"] = "button_press";
     doc["target"] = target;
     doc["press"] = press;
     doc["mode"] = mode_to_str(mode);
     doc["manual"] = manual;
+    doc["seq"] = seq;
     String out;
     serializeJson(doc, out);
     return out;
 }
 
-inline String build_mode_override_json(bool manual, DeckMode mode) {
+inline String build_mode_override_json(bool manual, DeckMode mode, uint32_t seq = next_outbound_seq()) {
     JsonDocument doc;
     doc["type"] = "mode_override";
     doc["manual"] = manual;
     doc["mode"] = mode_to_str(mode);
+    doc["seq"] = seq;
     String out;
     serializeJson(doc, out);
     return out;
 }
 
-inline String build_select_mixer_json(const char* direction) {
+inline String build_select_mixer_json(const char* direction, uint32_t seq = next_outbound_seq()) {
     JsonDocument doc;
     doc["type"] = "select_mixer";
     doc["direction"] = direction;
+    doc["seq"] = seq;
     String out;
     serializeJson(doc, out);
     return out;
 }
 
-inline String build_launch_app_json(const char* app) {
-    JsonDocument doc;
-    doc["type"] = "launch_app";
-    doc["app"] = app;
-    String out;
-    serializeJson(doc, out);
-    return out;
-}
-
-inline String build_ping_json() {
+inline String build_ping_json(uint32_t seq = next_outbound_seq()) {
     JsonDocument doc;
     doc["type"] = "ping";
+    doc["seq"] = seq;
     String out;
     serializeJson(doc, out);
     return out;
@@ -267,6 +284,7 @@ inline void parse_channel_obj(JsonObjectConst obj, ChannelState& ch) {
     if (obj["value"].is<int>()) {
         int v = obj["value"].as<int>();
         ch.value = static_cast<uint8_t>(constrain(v, 0, 100));
+        ch.synced = true;
     }
     if (obj["muted"].is<bool>()) {
         ch.muted = obj["muted"].as<bool>();
@@ -276,7 +294,7 @@ inline void parse_channel_obj(JsonObjectConst obj, ChannelState& ch) {
     }
 }
 
-inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgType& out_type, DeckState& state, uint8_t& updated_channel) {
+inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgType& out_type, DeckState& state, uint8_t& updated_channel, uint32_t now_ms = millis()) {
     out_type = InboundMsgType::Unknown;
     updated_channel = 0;
 
@@ -285,6 +303,11 @@ inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgTyp
     if (err) {
         return false;
     }
+
+    auto mark_rx = [&]() {
+        state.host_seen = true;
+        state.host_last_rx_ms = now_ms;
+    };
 
     const char* type = doc["type"] | "";
     if (strcmp(type, "mode_change") == 0) {
@@ -304,6 +327,7 @@ inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgTyp
         parse_channel_obj(doc["enc1"].as<JsonObjectConst>(), state.enc1);
         parse_channel_obj(doc["enc2"].as<JsonObjectConst>(), state.enc2);
         updated_channel = 3; // both
+        mark_rx();
         return true;
     }
 
@@ -315,6 +339,7 @@ inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgTyp
 
         if (doc["value"].is<int>()) {
             target->value = static_cast<uint8_t>(constrain(doc["value"].as<int>(), 0, 100));
+            target->synced = true;
         }
         if (doc["muted"].is<bool>()) {
             target->muted = doc["muted"].as<bool>();
@@ -325,6 +350,7 @@ inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgTyp
         if (doc["icon"].is<const char*>()) {
             copy_str(target->icon, sizeof(target->icon), doc["icon"], target->icon);
         }
+        mark_rx();
         return true;
     }
 
@@ -346,6 +372,7 @@ inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgTyp
                     }
                     if (m["value"].is<int>()) {
                         state.enc2.value = static_cast<uint8_t>(constrain(m["value"].as<int>(), 0, 100));
+                        state.enc2.synced = true;
                     }
                     if (m["muted"].is<bool>()) {
                         state.enc2.muted = m["muted"].as<bool>();
@@ -357,6 +384,7 @@ inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgTyp
                 }
             }
         }
+        mark_rx();
         return true;
     }
 
@@ -384,6 +412,7 @@ inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgTyp
         }
         if (doc["pixel_shift"].is<bool>()) state.disp_cfg.pixel_shift = doc["pixel_shift"].as<bool>();
         updated_channel = 3;
+        mark_rx();
         return true;
     }
 
@@ -407,6 +436,7 @@ inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgTyp
         if (doc["enc1_invert"].is<bool>()) state.input_cfg.enc1_invert = doc["enc1_invert"].as<bool>();
         if (doc["enc2_invert"].is<bool>()) state.input_cfg.enc2_invert = doc["enc2_invert"].as<bool>();
         if (doc["enc_accel"].is<bool>()) state.input_cfg.enc_accel = doc["enc_accel"].as<bool>();
+        mark_rx();
         return true;
     }
 
@@ -436,11 +466,13 @@ inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgTyp
             sc.has_bitmap = false;
         }
         updated_channel = static_cast<uint8_t>(slot_num);
+        mark_rx();
         return true;
     }
 
     if (strcmp(type, "pong") == 0) {
         out_type = InboundMsgType::Pong;
+        mark_rx();
         return true;
     }
 

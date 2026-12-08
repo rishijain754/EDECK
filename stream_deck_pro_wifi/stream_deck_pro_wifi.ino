@@ -3,6 +3,7 @@
 #include "NimBLEDevice.h"
 #include "pins.h"
 #include "protocol.h"
+#include "device_logic.h"
 #include "inputs.h"
 #include "ui_lvgl.h"
 #include "ble_transport.h"
@@ -10,6 +11,8 @@
 namespace {
 
 DeckState deck_state;
+SyncState sync_state;
+NvsDirtyState nvs_dirty;
 String serial_rx_buf;
 Preferences prefs;
 
@@ -25,17 +28,12 @@ void nvs_load_state() {
     prefs.end();
 }
 
-void nvs_save_for_msg(InboundMsgType msg_type) {
+void nvs_save_dirty(const DeckState& state, bool disp, bool input, bool slots, bool mode, void*) {
     if (!prefs.begin("edeck", false)) return;
-    if (msg_type == InboundMsgType::DisplayCfg) {
-        prefs.putBytes("disp", &deck_state.disp_cfg, sizeof(deck_state.disp_cfg));
-    } else if (msg_type == InboundMsgType::InputCfg) {
-        prefs.putBytes("input", &deck_state.input_cfg, sizeof(deck_state.input_cfg));
-    } else if (msg_type == InboundMsgType::SlotConfig) {
-        prefs.putBytes("slots", deck_state.slots, sizeof(deck_state.slots));
-    } else if (msg_type == InboundMsgType::ModeChange) {
-        prefs.putUChar("mode", static_cast<uint8_t>(deck_state.mode));
-    }
+    if (disp)  prefs.putBytes("disp", &state.disp_cfg, sizeof(state.disp_cfg));
+    if (input) prefs.putBytes("input", &state.input_cfg, sizeof(state.input_cfg));
+    if (slots) prefs.putBytes("slots", state.slots, sizeof(state.slots));
+    if (mode)  prefs.putUChar("mode", static_cast<uint8_t>(state.mode));
     prefs.end();
 }
 
@@ -56,9 +54,58 @@ uint8_t mode_to_select_idx(DeckMode m) {
 }
 
 void transport_send(const String& json) {
-    ble_transport_send(json);
-    Serial.println(json);
+    uint32_t now_ms = millis();
+    if (ble_host_is_linked(deck_state, now_ms)) {
+        ble_transport_send(json);
+    } else if (usb_host_is_linked(deck_state, now_ms)) {
+        Serial.println(json);
+    } else {
+        if (ble_transport_is_connected()) {
+            ble_transport_send(json);
+        }
+        Serial.println(json);
+    }
 }
+
+void hook_send(const String& json, void*) {
+    transport_send(json);
+}
+
+void hook_hid_consumer(uint16_t usage, void*) {
+    ble_hid_send_consumer(usage);
+}
+
+void hook_show_overlay(uint8_t channel, const DeckState& state, void*) {
+    ui_show_volume_overlay(channel, state);
+}
+
+void hook_trigger_bounce(uint8_t channel, bool at_max, void*) {
+    ui_trigger_bounce(channel, at_max);
+}
+
+void hook_update_ui(const DeckState& state, void*) {
+    ui_update_state(state);
+}
+
+void hook_set_input_tuning(const InputTuning& tuning, void*) {
+    inputs_set_tuning(tuning);
+}
+
+uint32_t hook_free_heap(void*) {
+    return ESP.getFreeHeap();
+}
+
+const DeviceHooks DEVICE_HOOKS = {
+    hook_send,
+    hook_hid_consumer,
+    hook_show_overlay,
+    hook_trigger_bounce,
+    hook_update_ui,
+    hook_set_input_tuning,
+    nvs_save_dirty,
+    hook_free_heap,
+    nullptr,
+};
 
 void serial_poll_inbound() {
     while (Serial.available() > 0) {
@@ -66,27 +113,18 @@ void serial_poll_inbound() {
         if (c == '\n') {
             serial_rx_buf.trim();
             if (serial_rx_buf.startsWith("{")) {
-                InboundMsgType msg_type = InboundMsgType::Unknown;
-                uint8_t updated_ch = 0;
-                if (parse_inbound_json(
-                        reinterpret_cast<const uint8_t*>(serial_rx_buf.c_str()),
-                        serial_rx_buf.length(),
-                        msg_type,
-                        deck_state,
-                        updated_ch
-                    )) {
-                    deck_state.usb_connected = true;
-                    deck_state.ws_connected = true;
-                    nvs_save_for_msg(msg_type);
-                    if (msg_type == InboundMsgType::InputCfg) {
-                        inputs_set_tuning(deck_state.input_cfg);
-                    } else if (msg_type != InboundMsgType::Pong) {
-                        ui_update_state(deck_state);
-                    }
-                }
+                handle_inbound(
+                    deck_state,
+                    nvs_dirty,
+                    reinterpret_cast<const uint8_t*>(serial_rx_buf.c_str()),
+                    serial_rx_buf.length(),
+                    InboundSource::Usb,
+                    millis(),
+                    DEVICE_HOOKS
+                );
             }
             serial_rx_buf = "";
-        } else if (serial_rx_buf.length() < 2048) {
+        } else if (serial_rx_buf.length() < BLE_RX_MAX_BYTES) {
             serial_rx_buf += c;
         } else {
             serial_rx_buf = "";
@@ -95,28 +133,7 @@ void serial_poll_inbound() {
 }
 
 void handle_encoder_delta(uint8_t channel, int32_t delta) {
-    if (delta == 0) return;
-
-    ChannelState& ch = (channel == 2) ? deck_state.enc2 : deck_state.enc1;
-
-    if ((ch.value == 0 && delta < 0) || (ch.value == 100 && delta > 0)) {
-        ui_show_volume_overlay(channel, deck_state);
-        ui_trigger_bounce(channel, delta > 0);
-    } else {
-        int step = (channel == 2) ? deck_state.input_cfg.enc2_step : deck_state.input_cfg.enc1_step;
-        int next_val = constrain(static_cast<int>(ch.value) + delta * step, 0, 100);
-        ch.value = static_cast<uint8_t>(next_val);
-        ui_show_volume_overlay(channel, deck_state);
-    }
-
-    // Native BLE HID fallback so Volume/Brightness work directly when paired in macOS Bluetooth
-    if (deck_state.mode == DeckMode::System && channel == 1) {
-        ble_hid_send_consumer(delta > 0 ? 0x006F : 0x0070); // Brightness Up / Down
-    } else if (channel == 1 || deck_state.mode == DeckMode::System) {
-        ble_hid_send_consumer(delta > 0 ? 0x00E9 : 0x00EA); // Volume Up / Down
-    }
-
-    transport_send(build_input_delta_json(channel, delta, deck_state.mode, deck_state.manual));
+    device_handle_encoder_delta(deck_state, channel, delta, millis(), DEVICE_HOOKS);
 }
 
 void handle_btn(const char* target, const char* press) {
@@ -138,12 +155,15 @@ void setup() {
     ble_transport_init(deck_state);
 
     ui_update_state(deck_state);
-    Serial.println(build_hello_json("stream-deck-pro-s3", "1.3.0", ESP.getFreeHeap()));
+    Serial.println(build_hello_json("stream-deck-pro-s3", FW_VERSION, ESP.getFreeHeap()));
 }
 
 void loop() {
-    ble_transport_loop(deck_state);
+    uint32_t now_ms = millis();
+    ble_transport_loop(deck_state, nvs_dirty, DEVICE_HOOKS);
     serial_poll_inbound();
+    device_tick(deck_state, sync_state, now_ms, "stream-deck-pro-s3", FW_VERSION, DEVICE_HOOKS);
+    nvs_flush_if_due(deck_state, nvs_dirty, now_ms, DEVICE_HOOKS);
 
     InputEvents ev;
     inputs_poll(ev);
@@ -183,6 +203,7 @@ void loop() {
             in_mode_select = false;
             deck_state.mode = SELECTABLE_MODES[mode_select_idx];
             deck_state.manual = true;
+            nvs_mark_dirty(nvs_dirty, InboundMsgType::ModeChange, millis());
             ui_show_mode_select(false, mode_select_idx);
             ui_update_state(deck_state);
             transport_send(build_mode_override_json(deck_state.manual, deck_state.mode));
@@ -195,23 +216,13 @@ void loop() {
     if (ev.enc2_delta != 0) handle_encoder_delta(2, ev.enc2_delta);
 
     if (ev.enc1_short) {
-        deck_state.enc1.muted = !deck_state.enc1.muted;
-        ui_show_volume_overlay(1, deck_state);
-        ble_hid_send_consumer(0x00E2); // HID Mute
-        transport_send(build_button_press_json("enc1", "short", deck_state.mode, deck_state.manual));
+        device_handle_enc1_short(deck_state, millis(), DEVICE_HOOKS);
     }
     if (ev.enc1_long)   handle_btn("enc1", "long");
     if (ev.enc1_double) handle_btn("enc1", "double");
 
     if (ev.enc2_short) {
-        if (deck_state.mode == DeckMode::Mixer) {
-            ui_show_volume_overlay(2, deck_state);
-            transport_send(build_select_mixer_json("next"));
-        } else {
-            deck_state.enc2.muted = !deck_state.enc2.muted;
-            ui_show_volume_overlay(2, deck_state);
-            handle_btn("enc2", "short");
-        }
+        device_handle_enc2_short(deck_state, millis(), DEVICE_HOOKS);
     }
     if (ev.enc2_long)   handle_btn("enc2", "long");
     if (ev.enc2_double) handle_btn("enc2", "double");

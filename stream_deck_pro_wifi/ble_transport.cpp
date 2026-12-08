@@ -48,6 +48,8 @@ bool need_hello = false;
 
 SemaphoreHandle_t rx_mutex = nullptr;
 String pending_rx;
+bool rx_overflowed = false;
+uint32_t last_overflow_log_ms = 0;
 
 class DeckServerCallbacks : public BLEServerCallbacks {
 #if defined(NIMBLE_V2)
@@ -81,7 +83,12 @@ class DeckRxCallbacks : public BLECharacteristicCallbacks {
         if (val.length() == 0) return;
 
         if (rx_mutex && xSemaphoreTake(rx_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
-            pending_rx += val;
+            if (pending_rx.length() + val.length() > BLE_RX_MAX_BYTES) {
+                pending_rx = "";
+                rx_overflowed = true;
+            } else {
+                pending_rx += val;
+            }
             xSemaphoreGive(rx_mutex);
         }
     }
@@ -166,32 +173,37 @@ void ble_transport_init(DeckState&) {
     Serial.printf("[BLE] Advertising as %s (started=%d)\n", BLE_DEVICE_NAME, adv_ok ? 1 : 0);
 }
 
-void ble_transport_loop(DeckState& state) {
-    if (state.ws_connected != ble_connected) {
-        state.ws_connected = ble_connected;
-        ui_update_state(state);
-    }
+void ble_transport_loop(DeckState& state, NvsDirtyState& dirty, const DeviceHooks& hooks) {
+    uint32_t now_ms = millis();
+    device_sync_connection_flags(state, ble_connected, now_ms, hooks);
 
     if (ble_connected && need_hello) {
         need_hello = false;
-        ble_transport_send(build_hello_json("stream-deck-pro-s3", "1.2.0", ESP.getFreeHeap()));
+        ble_transport_send(build_hello_json("stream-deck-pro-s3", FW_VERSION, ESP.getFreeHeap()));
     }
 
     String lines;
+    bool overflowed = false;
     if (rx_mutex && xSemaphoreTake(rx_mutex, 0) == pdTRUE) {
+        if (rx_overflowed) {
+            overflowed = true;
+            rx_overflowed = false;
+        }
         int nl = pending_rx.lastIndexOf('\n');
         if (nl >= 0) {
             lines = pending_rx.substring(0, nl + 1);
             pending_rx = pending_rx.substring(nl + 1);
-        } else if (pending_rx.endsWith("}")) {
-            lines = pending_rx;
-            pending_rx = "";
         }
         xSemaphoreGive(rx_mutex);
     }
 
+    if (overflowed && static_cast<uint32_t>(now_ms - last_overflow_log_ms) >= 5000) {
+        last_overflow_log_ms = now_ms;
+        Serial.println("[log][BLE] RX buffer overflow (>2048B); cleared");
+    }
+
     int start = 0;
-    while (start < lines.length()) {
+    while (start < static_cast<int>(lines.length())) {
         int end = lines.indexOf('\n', start);
         if (end < 0) end = lines.length();
         String msg = lines.substring(start, end);
@@ -199,21 +211,15 @@ void ble_transport_loop(DeckState& state) {
         start = end + 1;
         if (msg.length() == 0) continue;
 
-        InboundMsgType msg_type = InboundMsgType::Unknown;
-        uint8_t updated_ch = 0;
-        if (parse_inbound_json(
-                reinterpret_cast<const uint8_t*>(msg.c_str()),
-                msg.length(),
-                msg_type,
-                state,
-                updated_ch
-            )) {
-            if (msg_type == InboundMsgType::InputCfg) {
-                inputs_set_tuning(state.input_cfg);
-            } else if (msg_type != InboundMsgType::Pong) {
-                ui_update_state(state);
-            }
-        }
+        handle_inbound(
+            state,
+            dirty,
+            reinterpret_cast<const uint8_t*>(msg.c_str()),
+            msg.length(),
+            InboundSource::Ble,
+            now_ms,
+            hooks
+        );
     }
 }
 

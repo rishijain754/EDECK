@@ -11,6 +11,8 @@ Dual-OLED hardware controller powered by an **ESP32-S3-DevKitC-1** and a cross-p
 
 See [docs/pinout.md](docs/pinout.md) for the full GPIO mapping and [docs/architecture.html](docs/architecture.html) for the system architecture diagram.
 
+- **Host Liveness & Sync:** The firmware sends `ping` every 2s and expects `pong` from the companion. Until the companion responds with real channel state, OLED volume views show `--` (and fall back to native BLE HID keys after 6s without a host response). When both BLE and USB Serial are connected, BLE takes priority and events are deduplicated by `seq`.
+
 ## Multi-Mode UX
 
 - **Idle View & Transient Volume Overlay:** Both OLEDs display their assigned slot's 32×32 monochrome icon and label. Rotating `ENC1` or `ENC2` shows a volume bar + percentage overlay on that OLED for 1.5s, then auto-restores the idle slot view.

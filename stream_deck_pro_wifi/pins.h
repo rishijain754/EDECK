@@ -34,7 +34,3 @@ constexpr uint8_t PIN_ENC2_SW  = 16;
 // Momentary Switches (active-low with INPUT_PULLUP)
 constexpr uint8_t PIN_SW1 = 17;
 constexpr uint8_t PIN_SW2 = 18;
-
-// Input timing
-constexpr uint32_t BTN_DEBOUNCE_MS   = 25;
-constexpr uint32_t BTN_LONG_PRESS_MS = 2000;

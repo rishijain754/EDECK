@@ -9,12 +9,12 @@ This document describes the JSON-over-WebSocket protocol used between the **ESP3
 - **Service Discovery (mDNS / DNS-SD)**: `_streamdeck._tcp.local` on port `8765`
 - **Fallback**: Manual host/IP configured via the ESP32 WiFiManager captive portal (`StreamDeck-Setup`)
 
-### Connection Lifecycle
+### Connection Lifecycle & Liveness
 
-1. The ESP32-S3 resolves `_streamdeck._tcp.local` (or uses the configured static IP) and opens a WebSocket connection to `ws://<host>:8765/ws`.
-2. Immediately upon connecting, the ESP32-S3 sends a `hello` message.
-3. The PC companion replies with the current `mode_change` (and `mixer_list` when applicable) to populate both OLED displays.
-4. Keepalive is maintained via `ping` (ESP32 -> PC) and `pong` (PC -> ESP32).
+1. Transport is newline-delimited JSON (`\n`-terminated) over **BLE GATT NUS** (primary) or **USB Serial** (secondary fallback). When both are active, BLE wins on the firmware and the companion ignores secondary Serial events and deduplicates by optional monotonic `seq`.
+2. Immediately upon connecting (and whenever the host link transitions from unlinked to linked), the ESP32-S3 sends `hello` (with `proto: 2`, `free_heap`, and `seq`) and retries every `2000 ms` (up to 5 attempts) until both encoder channels receive a real value (`synced = true`). Until synced, the OLEDs display `--`.
+3. The PC companion replies to `hello` with the full state: `mode_change`, `mixer_list`, `display_cfg`, `input_cfg`, and `slot_config` (6 slots).
+4. Keepalive & link detection: the ESP32-S3 sends `ping` every `2000 ms`, and the companion replies `pong` on the same transport. Any valid inbound JSON stamps `host_last_rx_ms`; if no valid message arrives for `6000 ms` (`HOST_LINK_TIMEOUT_MS`), the host is considered unlinked and native BLE HID Consumer Control fallback re-enables.
 
 ## Modes & Input Semantics
 
@@ -137,8 +137,11 @@ Sent immediately after the WebSocket connection opens.
 | Field | Type | Description |
 |---|---|---|
 | `type` | `"hello"` | Message discriminator |
-| `device` | `string` | Device identifier (e.g. `"esp32-s3-streamdeck"`) |
-| `fw` | `string` | Firmware version string |
+| `device` | `string` | Device identifier (e.g. `"stream-deck-pro-s3"`) |
+| `fw` | `string` | Firmware version string (e.g. `"1.3.0"`) |
+| `proto` | `integer` | Optional protocol version (`2`) |
+| `free_heap` | `integer` | Optional free heap in bytes |
+| `seq` | `integer` | Optional monotonic sequence number for transport deduplication |
 
 ```json
 {

@@ -56,6 +56,8 @@ struct ScreenWidgets {
     lv_obj_t* idle_mode    = nullptr;
     lv_obj_t* idle_badge   = nullptr;
     lv_obj_t* slot_icon    = nullptr;
+    lv_obj_t* idle_bar     = nullptr;
+    lv_obj_t* idle_mini_bar = nullptr;
     lv_obj_t* slot_lbl     = nullptr;
 
     // Transient volume overlay
@@ -78,6 +80,14 @@ struct ScreenWidgets {
     lv_obj_t* status_title = nullptr;
     lv_obj_t* status_sub   = nullptr;
 
+    // Cached render state to avoid redundant LVGL invalidations & I2C flushes
+    bool fb_dirty          = false;
+    bool last_invert       = false;
+    bool has_last_style    = false;
+    OledTheme last_theme   = OledTheme::Minimal;
+    OledLayout last_layout = OledLayout::IconLabel;
+    bool last_has_bmp      = false;
+
     // Custom 32x32 1-bit icon buffer
     uint8_t custom_bmp[128] = {0};
     lv_img_dsc_t custom_dsc = {
@@ -96,39 +106,59 @@ struct ScreenWidgets {
 ScreenWidgets scr1;
 ScreenWidgets scr2;
 
+struct FlushTarget {
+    Adafruit_SSD1306* oled;
+    ScreenWidgets* widgets;
+};
+
+FlushTarget flush_target1{&oled1, &scr1};
+FlushTarget flush_target2{&oled2, &scr2};
+
+inline void set_label_if_changed(lv_obj_t* lbl, const char* text) {
+    if (!lbl || !text) return;
+    const char* cur = lv_label_get_text(lbl);
+    if (!cur || strcmp(cur, text) != 0) {
+        lv_label_set_text(lbl, text);
+    }
+}
+
 void oled_flush_cb(lv_disp_drv_t* drv, const lv_area_t* area, lv_color_t* color_p) {
-    auto* oled = static_cast<Adafruit_SSD1306*>(drv->user_data);
-    if (!oled) {
+    auto* target = static_cast<FlushTarget*>(drv->user_data);
+    if (!target || !target->oled) {
         lv_disp_flush_ready(drv);
         return;
     }
 
-    // Write directly into SSD1306 1-bit page buffer (8x faster than drawPixel)
-    uint8_t* fb = oled->getBuffer();
+    // Write directly into SSD1306 1-bit page buffer and track if any byte actually changed
+    uint8_t* fb = target->oled->getBuffer();
     if (fb) {
         for (int16_t y = area->y1; y <= area->y2; y++) {
             const uint16_t row_offset = static_cast<uint16_t>(y >> 3) * OLED_WIDTH;
             const uint8_t bit_mask = static_cast<uint8_t>(1U << (y & 7));
             for (int16_t x = area->x1; x <= area->x2; x++) {
-                if (color_p->full != 0) {
-                    fb[row_offset + x] |= bit_mask;
-                } else {
-                    fb[row_offset + x] &= static_cast<uint8_t>(~bit_mask);
+                uint8_t& cell = fb[row_offset + x];
+                uint8_t next = (color_p->full != 0)
+                    ? static_cast<uint8_t>(cell | bit_mask)
+                    : static_cast<uint8_t>(cell & static_cast<uint8_t>(~bit_mask));
+                if (next != cell) {
+                    cell = next;
+                    if (target->widgets) target->widgets->fb_dirty = true;
                 }
                 color_p++;
             }
         }
     }
 
-    if (lv_disp_flush_is_last(drv)) {
-        oled->display();
+    if (lv_disp_flush_is_last(drv) && target->widgets && target->widgets->fb_dirty) {
+        target->widgets->fb_dirty = false;
+        target->oled->display();
     }
     lv_disp_flush_ready(drv);
 }
 
 void init_display_driver(
     TwoWire& wire, uint8_t sda, uint8_t scl,
-    Adafruit_SSD1306& oled,
+    Adafruit_SSD1306& oled, FlushTarget& target,
     lv_disp_draw_buf_t& draw_buf, lv_color_t* buf,
     lv_disp_drv_t& drv, lv_disp_t*& out_disp
 ) {
@@ -158,7 +188,7 @@ void init_display_driver(
     drv.ver_res = OLED_HEIGHT;
     drv.flush_cb = oled_flush_cb;
     drv.draw_buf = &draw_buf;
-    drv.user_data = &oled;
+    drv.user_data = &target;
     out_disp = lv_disp_drv_register(&drv);
 
     lv_theme_t* th = lv_theme_mono_init(out_disp, true, &lv_font_montserrat_12);
@@ -199,14 +229,42 @@ void build_screen_widgets(lv_disp_t* disp, ScreenWidgets& w, bool is_primary) {
     lv_obj_set_style_img_recolor(w.slot_icon, lv_color_white(), 0);
     lv_obj_set_style_img_recolor_opa(w.slot_icon, LV_OPA_COVER, 0);
 
+    w.idle_bar = lv_bar_create(w.idle_cont);
+    lv_obj_set_size(w.idle_bar, 108, 12);
+    lv_bar_set_range(w.idle_bar, 0, 100);
+    lv_bar_set_value(w.idle_bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(w.idle_bar, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(w.idle_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(w.idle_bar, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(w.idle_bar, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_radius(w.idle_bar, 2, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(w.idle_bar, lv_color_white(), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(w.idle_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(w.idle_bar, 1, LV_PART_INDICATOR);
+    lv_obj_add_flag(w.idle_bar, LV_OBJ_FLAG_HIDDEN);
+
     w.slot_lbl = lv_label_create(w.idle_cont);
     lv_label_set_text(w.slot_lbl, is_primary ? "Slot 1" : "Slot 2");
     lv_obj_set_style_text_font(w.slot_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(w.slot_lbl, lv_color_white(), 0);
-    lv_label_set_long_mode(w.slot_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_label_set_long_mode(w.slot_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_width(w.slot_lbl, 120);
     lv_obj_set_style_text_align(w.slot_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(w.slot_lbl, LV_ALIGN_BOTTOM_MID, 0, -3);
+    lv_obj_align(w.slot_lbl, LV_ALIGN_BOTTOM_MID, 0, -4);
+
+    // Subtle 2px live volume bar at the bottom of the idle IconLabel view
+    w.idle_mini_bar = lv_bar_create(w.idle_cont);
+    lv_obj_set_size(w.idle_mini_bar, 120, 2);
+    lv_obj_align(w.idle_mini_bar, LV_ALIGN_BOTTOM_MID, 0, -1);
+    lv_bar_set_range(w.idle_mini_bar, 0, 100);
+    lv_bar_set_value(w.idle_mini_bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(w.idle_mini_bar, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(w.idle_mini_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(w.idle_mini_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(w.idle_mini_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(w.idle_mini_bar, lv_color_white(), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(w.idle_mini_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(w.idle_mini_bar, 0, LV_PART_INDICATOR);
 
     // 2. Transient Volume Overlay (hidden by default)
     w.vol_cont = lv_obj_create(w.scr);
@@ -221,7 +279,7 @@ void build_screen_widgets(lv_disp_t* disp, ScreenWidgets& w, bool is_primary) {
     lv_label_set_text(w.vol_title, "Master");
     lv_obj_set_style_text_font(w.vol_title, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(w.vol_title, lv_color_white(), 0);
-    lv_label_set_long_mode(w.vol_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_label_set_long_mode(w.vol_title, LV_LABEL_LONG_DOT);
     lv_obj_set_width(w.vol_title, 120);
     lv_obj_set_style_text_align(w.vol_title, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(w.vol_title, LV_ALIGN_TOP_MID, 0, 4);
@@ -230,7 +288,7 @@ void build_screen_widgets(lv_disp_t* disp, ScreenWidgets& w, bool is_primary) {
     lv_obj_set_size(w.vol_bar, 108, 12);
     lv_obj_set_pos(w.vol_bar, 10, w.vol_bar_base_y);
     lv_bar_set_range(w.vol_bar, 0, 100);
-    lv_bar_set_value(w.vol_bar, 50, LV_ANIM_OFF);
+    lv_bar_set_value(w.vol_bar, 0, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(w.vol_bar, lv_color_black(), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(w.vol_bar, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_border_width(w.vol_bar, 1, LV_PART_MAIN);
@@ -241,7 +299,7 @@ void build_screen_widgets(lv_disp_t* disp, ScreenWidgets& w, bool is_primary) {
     lv_obj_set_style_radius(w.vol_bar, 1, LV_PART_INDICATOR);
 
     w.vol_pct = lv_label_create(w.vol_cont);
-    lv_label_set_text(w.vol_pct, "50%");
+    lv_label_set_text(w.vol_pct, "--");
     lv_obj_set_style_text_font(w.vol_pct, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(w.vol_pct, lv_color_white(), 0);
     lv_obj_align(w.vol_pct, LV_ALIGN_BOTTOM_MID, 0, -4);
@@ -343,14 +401,18 @@ const char* default_slot_label(DeckMode mode, uint8_t slot_idx) {
 }
 
 void apply_vol_widgets(ScreenWidgets& w, const ChannelState& ch) {
-    lv_label_set_text(w.vol_title, ch.label);
-    lv_bar_set_value(w.vol_bar, ch.value, LV_ANIM_OFF);
-    if (ch.muted) {
-        lv_label_set_text(w.vol_pct, "MUTED");
+    set_label_if_changed(w.vol_title, ch.label);
+    if (!ch.synced) {
+        if (lv_bar_get_value(w.vol_bar) != 0) lv_bar_set_value(w.vol_bar, 0, LV_ANIM_OFF);
+        set_label_if_changed(w.vol_pct, "--");
+    } else if (ch.muted) {
+        if (lv_bar_get_value(w.vol_bar) != 0) lv_bar_set_value(w.vol_bar, 0, LV_ANIM_OFF);
+        set_label_if_changed(w.vol_pct, "MUTED");
     } else {
+        if (lv_bar_get_value(w.vol_bar) != ch.value) lv_bar_set_value(w.vol_bar, ch.value, LV_ANIM_OFF);
         char pct_buf[8];
         snprintf(pct_buf, sizeof(pct_buf), "%u%%", ch.value);
-        lv_label_set_text(w.vol_pct, pct_buf);
+        set_label_if_changed(w.vol_pct, pct_buf);
     }
 }
 
@@ -367,9 +429,11 @@ void oled_set_power(bool on, uint8_t contrast) {
 }
 
 void apply_theme_and_layout(ScreenWidgets& w, Adafruit_SSD1306& oled, OledTheme theme, OledLayout layout, bool invert, const ChannelState& ch, bool has_bmp) {
-    oled.invertDisplay(invert);
+    if (!w.has_last_style || w.last_invert != invert) {
+        oled.invertDisplay(invert);
+        w.last_invert = invert;
+    }
 
-    // Theme styling
     const lv_font_t* lbl_font = &lv_font_montserrat_12;
     uint8_t border_w = 0;
     uint16_t icon_zoom = has_bmp ? 256 : 512;
@@ -384,54 +448,106 @@ void apply_theme_and_layout(ScreenWidgets& w, Adafruit_SSD1306& oled, OledTheme 
         icon_zoom = has_bmp ? 192 : 256;
     }
 
-    lv_obj_set_style_border_width(w.idle_cont, border_w, 0);
-    lv_obj_set_style_border_color(w.idle_cont, lv_color_white(), 0);
-    lv_obj_set_style_text_font(w.slot_lbl, lbl_font, 0);
+    bool style_changed = !w.has_last_style || w.last_theme != theme || w.last_layout != layout || w.last_has_bmp != has_bmp;
+    if (style_changed) {
+        lv_obj_set_style_border_width(w.idle_cont, border_w, 0);
+        lv_obj_set_style_border_color(w.idle_cont, lv_color_white(), 0);
+        lv_obj_set_style_text_font(w.slot_lbl, lbl_font, 0);
+        w.has_last_style = true;
+        w.last_theme = theme;
+        w.last_layout = layout;
+        w.last_has_bmp = has_bmp;
+    }
 
-    // Layout mode: BigValue / HSlider / VBar reuse vol_cont; IconLabel / Grid2 / List use idle_cont
+    // Layout mode: BigValue / HSlider / VBar show channel value/bar; IconLabel / Grid2 / List show slot icon + label + 2px bottom volume bar
     if (layout == OledLayout::BigValue || layout == OledLayout::HSlider || layout == OledLayout::VBar) {
-        lv_obj_clear_flag(w.slot_icon, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(w.slot_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(w.idle_mini_bar, LV_OBJ_FLAG_HIDDEN);
         char val_str[16];
-        if (ch.muted) {
+        if (!ch.synced) {
+            snprintf(val_str, sizeof(val_str), "--");
+        } else if (ch.muted) {
             snprintf(val_str, sizeof(val_str), "MUTED");
         } else {
             snprintf(val_str, sizeof(val_str), "%u%%", ch.value);
         }
-        lv_label_set_text(w.slot_lbl, val_str);
-        lv_obj_set_style_text_font(w.slot_lbl, &lv_font_montserrat_16, 0);
-        lv_obj_align(w.slot_lbl, LV_ALIGN_CENTER, 0, 2);
+        set_label_if_changed(w.slot_lbl, val_str);
+        int32_t bar_val = (ch.synced && !ch.muted) ? ch.value : 0;
+        if (layout == OledLayout::BigValue) {
+            lv_obj_add_flag(w.idle_bar, LV_OBJ_FLAG_HIDDEN);
+            if (style_changed) {
+                lv_obj_set_width(w.slot_lbl, 120);
+                lv_obj_set_style_text_font(w.slot_lbl, &lv_font_montserrat_16, 0);
+                lv_obj_align(w.slot_lbl, LV_ALIGN_CENTER, 0, 2);
+            }
+        } else if (layout == OledLayout::HSlider) {
+            lv_obj_clear_flag(w.idle_bar, LV_OBJ_FLAG_HIDDEN);
+            if (style_changed) {
+                lv_obj_set_size(w.idle_bar, 108, 12);
+                lv_obj_align(w.idle_bar, LV_ALIGN_CENTER, 0, -4);
+                lv_obj_set_width(w.slot_lbl, 120);
+                lv_obj_set_style_text_font(w.slot_lbl, lbl_font, 0);
+                lv_obj_align(w.slot_lbl, LV_ALIGN_BOTTOM_MID, 0, -4);
+            }
+            if (lv_bar_get_value(w.idle_bar) != bar_val) lv_bar_set_value(w.idle_bar, bar_val, LV_ANIM_OFF);
+        } else {
+            lv_obj_clear_flag(w.idle_bar, LV_OBJ_FLAG_HIDDEN);
+            if (style_changed) {
+                lv_obj_set_size(w.idle_bar, 16, 36);
+                lv_obj_align(w.idle_bar, LV_ALIGN_CENTER, -26, 4);
+                lv_obj_set_width(w.slot_lbl, 68);
+                lv_obj_set_style_text_font(w.slot_lbl, &lv_font_montserrat_14, 0);
+                lv_obj_align(w.slot_lbl, LV_ALIGN_CENTER, 22, 4);
+            }
+            if (lv_bar_get_value(w.idle_bar) != bar_val) lv_bar_set_value(w.idle_bar, bar_val, LV_ANIM_OFF);
+        }
     } else {
         lv_obj_clear_flag(w.slot_icon, LV_OBJ_FLAG_HIDDEN);
-        lv_img_set_zoom(w.slot_icon, icon_zoom);
-        lv_obj_align(w.slot_icon, LV_ALIGN_TOP_MID, 0, has_bmp ? 6 : 14);
-        lv_obj_align(w.slot_lbl, LV_ALIGN_BOTTOM_MID, 0, -3);
+        lv_obj_add_flag(w.idle_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(w.idle_mini_bar, LV_OBJ_FLAG_HIDDEN);
+        int32_t mini_val = (ch.synced && !ch.muted) ? ch.value : 0;
+        if (lv_bar_get_value(w.idle_mini_bar) != mini_val) {
+            lv_bar_set_value(w.idle_mini_bar, mini_val, LV_ANIM_OFF);
+        }
+        if (style_changed) {
+            lv_obj_set_width(w.slot_lbl, 120);
+            lv_img_set_zoom(w.slot_icon, icon_zoom);
+            lv_obj_align(w.slot_icon, LV_ALIGN_TOP_MID, 0, has_bmp ? 5 : 13);
+            lv_obj_align(w.slot_lbl, LV_ALIGN_BOTTOM_MID, 0, -4);
+        }
     }
 }
 
 void update_idle_screen(ScreenWidgets& w, Adafruit_SSD1306& oled, const DeckState& state, uint8_t slot_idx) {
     const SlotConfig& sc = state.slots[static_cast<size_t>(state.mode)][slot_idx];
 
-    lv_label_set_text(w.idle_mode, mode_short_tag(state.mode));
+    set_label_if_changed(w.idle_mode, mode_short_tag(state.mode));
     if (slot_idx == 0) {
-        lv_label_set_text(w.idle_badge, "S1");
+        set_label_if_changed(w.idle_badge, "S1");
     } else {
-        const char* conn = state.usb_connected ? "USB" : (state.ws_connected ? "BLE" : "--");
-        lv_label_set_text(w.idle_badge, conn);
+        const char* conn = state.ble_connected ? "BLE" : (state.usb_connected ? "USB" : "--");
+        set_label_if_changed(w.idle_badge, conn);
     }
 
     if (sc.has_bitmap) {
-        memcpy(w.custom_bmp, sc.bitmap, 128);
-        lv_img_set_src(w.slot_icon, &w.custom_dsc);
-        lv_obj_invalidate(w.slot_icon);
+        if (memcmp(w.custom_bmp, sc.bitmap, 128) != 0 || lv_img_get_src(w.slot_icon) != &w.custom_dsc) {
+            memcpy(w.custom_bmp, sc.bitmap, 128);
+            lv_img_set_src(w.slot_icon, &w.custom_dsc);
+            lv_obj_invalidate(w.slot_icon);
+        }
     } else {
-        lv_img_set_src(w.slot_icon, default_slot_icon(state.mode, slot_idx));
+        const lv_img_dsc_t* def_icon = default_slot_icon(state.mode, slot_idx);
+        if (lv_img_get_src(w.slot_icon) != def_icon) {
+            lv_img_set_src(w.slot_icon, def_icon);
+        }
     }
 
-    const char* lbl = (sc.label[0] != '\0') ? sc.label : default_slot_label(state.mode, slot_idx);
-    lv_label_set_text(w.slot_lbl, lbl);
-
     OledLayout layout = (slot_idx == 0) ? state.disp_cfg.layout1 : state.disp_cfg.layout2;
+    if (layout != OledLayout::BigValue && layout != OledLayout::HSlider && layout != OledLayout::VBar) {
+        const char* lbl = (sc.label[0] != '\0') ? sc.label : default_slot_label(state.mode, slot_idx);
+        set_label_if_changed(w.slot_lbl, lbl);
+    }
+
     bool invert = (slot_idx == 0) ? state.disp_cfg.invert1 : state.disp_cfg.invert2;
     const ChannelState& ch = (slot_idx == 0) ? state.enc1 : state.enc2;
     apply_theme_and_layout(w, oled, state.disp_cfg.theme, layout, invert, ch, sc.has_bitmap);
@@ -459,8 +575,8 @@ void show_active_layer(ScreenWidgets& w) {
 void ui_init() {
     lv_init();
 
-    init_display_driver(Wire, PIN_OLED1_SDA, PIN_OLED1_SCL, oled1, draw_buf1, buf1, disp_drv1, disp1);
-    init_display_driver(Wire1, PIN_OLED2_SDA, PIN_OLED2_SCL, oled2, draw_buf2, buf2, disp_drv2, disp2);
+    init_display_driver(Wire, PIN_OLED1_SDA, PIN_OLED1_SCL, oled1, flush_target1, draw_buf1, buf1, disp_drv1, disp1);
+    init_display_driver(Wire1, PIN_OLED2_SDA, PIN_OLED2_SCL, oled2, flush_target2, draw_buf2, buf2, disp_drv2, disp2);
 
     build_screen_widgets(disp1, scr1, true);
     build_screen_widgets(disp2, scr2, false);
