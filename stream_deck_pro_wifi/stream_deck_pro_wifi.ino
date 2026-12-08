@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <Preferences.h>
 #include "NimBLEDevice.h"
 #include "pins.h"
 #include "protocol.h"
@@ -10,6 +11,33 @@ namespace {
 
 DeckState deck_state;
 String serial_rx_buf;
+Preferences prefs;
+
+void nvs_load_state() {
+    if (!prefs.begin("edeck", true)) return;
+    deck_state.mode = static_cast<DeckMode>(prefs.getUChar("mode", static_cast<uint8_t>(DeckMode::Mixer)));
+    if (static_cast<uint8_t>(deck_state.mode) >= static_cast<uint8_t>(DeckMode::COUNT)) {
+        deck_state.mode = DeckMode::Mixer;
+    }
+    prefs.getBytes("disp", &deck_state.disp_cfg, sizeof(deck_state.disp_cfg));
+    prefs.getBytes("input", &deck_state.input_cfg, sizeof(deck_state.input_cfg));
+    prefs.getBytes("slots", deck_state.slots, sizeof(deck_state.slots));
+    prefs.end();
+}
+
+void nvs_save_for_msg(InboundMsgType msg_type) {
+    if (!prefs.begin("edeck", false)) return;
+    if (msg_type == InboundMsgType::DisplayCfg) {
+        prefs.putBytes("disp", &deck_state.disp_cfg, sizeof(deck_state.disp_cfg));
+    } else if (msg_type == InboundMsgType::InputCfg) {
+        prefs.putBytes("input", &deck_state.input_cfg, sizeof(deck_state.input_cfg));
+    } else if (msg_type == InboundMsgType::SlotConfig) {
+        prefs.putBytes("slots", deck_state.slots, sizeof(deck_state.slots));
+    } else if (msg_type == InboundMsgType::ModeChange) {
+        prefs.putUChar("mode", static_cast<uint8_t>(deck_state.mode));
+    }
+    prefs.end();
+}
 
 constexpr uint8_t SELECTABLE_MODE_COUNT = 3;
 constexpr DeckMode SELECTABLE_MODES[SELECTABLE_MODE_COUNT] = {
@@ -47,15 +75,21 @@ void serial_poll_inbound() {
                         deck_state,
                         updated_ch
                     )) {
+                    deck_state.usb_connected = true;
                     deck_state.ws_connected = true;
-                    if (msg_type != InboundMsgType::Pong) {
+                    nvs_save_for_msg(msg_type);
+                    if (msg_type == InboundMsgType::InputCfg) {
+                        inputs_set_tuning(deck_state.input_cfg);
+                    } else if (msg_type != InboundMsgType::Pong) {
                         ui_update_state(deck_state);
                     }
                 }
             }
             serial_rx_buf = "";
-        } else if (serial_rx_buf.length() < 1024) {
+        } else if (serial_rx_buf.length() < 2048) {
             serial_rx_buf += c;
+        } else {
+            serial_rx_buf = "";
         }
     }
 }
@@ -69,7 +103,8 @@ void handle_encoder_delta(uint8_t channel, int32_t delta) {
         ui_show_volume_overlay(channel, deck_state);
         ui_trigger_bounce(channel, delta > 0);
     } else {
-        int next_val = constrain(static_cast<int>(ch.value) + delta * 2, 0, 100);
+        int step = (channel == 2) ? deck_state.input_cfg.enc2_step : deck_state.input_cfg.enc1_step;
+        int next_val = constrain(static_cast<int>(ch.value) + delta * step, 0, 100);
         ch.value = static_cast<uint8_t>(next_val);
         ui_show_volume_overlay(channel, deck_state);
     }
@@ -84,14 +119,8 @@ void handle_encoder_delta(uint8_t channel, int32_t delta) {
     transport_send(build_input_delta_json(channel, delta, deck_state.mode, deck_state.manual));
 }
 
-void handle_switch_short(bool is_sw1) {
-    transport_send(build_button_press_json(is_sw1 ? "sw1" : "sw2", "short", deck_state.mode, deck_state.manual));
-}
-
-void handle_switch_long() {
-    deck_state.manual = !deck_state.manual;
-    ui_update_state(deck_state);
-    transport_send(build_mode_override_json(deck_state.manual, deck_state.mode));
+void handle_btn(const char* target, const char* press) {
+    transport_send(build_button_press_json(target, press, deck_state.mode, deck_state.manual));
 }
 
 } // namespace
@@ -101,13 +130,15 @@ void setup() {
     delay(200);
     Serial.println("\n[Boot] Stream Deck Pro BLE+USB (ESP32-S3)");
 
+    nvs_load_state();
     ui_init();
     inputs_init();
+    inputs_set_tuning(deck_state.input_cfg);
     ui_show_status("Bluetooth LE", "StreamDeckProS3");
     ble_transport_init(deck_state);
 
     ui_update_state(deck_state);
-    Serial.println(build_hello_json("stream-deck-pro-s3", "1.1.0"));
+    Serial.println(build_hello_json("stream-deck-pro-s3", "1.3.0", ESP.getFreeHeap()));
 }
 
 void loop() {
@@ -116,6 +147,16 @@ void loop() {
 
     InputEvents ev;
     inputs_poll(ev);
+
+    bool any_input = ev.enc1_delta != 0 || ev.enc2_delta != 0 ||
+                     ev.enc1_short || ev.enc1_long || ev.enc1_double ||
+                     ev.enc2_short || ev.enc2_long || ev.enc2_double ||
+                     ev.sw1_short || ev.sw1_long || ev.sw1_double ||
+                     ev.sw2_short || ev.sw2_long || ev.sw2_double ||
+                     ev.sw_both_pressed;
+    if (any_input) {
+        ui_wake();
+    }
 
     if (ev.sw_both_pressed) {
         in_mode_select = !in_mode_select;
@@ -159,9 +200,8 @@ void loop() {
         ble_hid_send_consumer(0x00E2); // HID Mute
         transport_send(build_button_press_json("enc1", "short", deck_state.mode, deck_state.manual));
     }
-    if (ev.enc1_long) {
-        transport_send(build_button_press_json("enc1", "long", deck_state.mode, deck_state.manual));
-    }
+    if (ev.enc1_long)   handle_btn("enc1", "long");
+    if (ev.enc1_double) handle_btn("enc1", "double");
 
     if (ev.enc2_short) {
         if (deck_state.mode == DeckMode::Mixer) {
@@ -170,16 +210,19 @@ void loop() {
         } else {
             deck_state.enc2.muted = !deck_state.enc2.muted;
             ui_show_volume_overlay(2, deck_state);
-            transport_send(build_button_press_json("enc2", "short", deck_state.mode, deck_state.manual));
+            handle_btn("enc2", "short");
         }
     }
-    if (ev.enc2_long) {
-        transport_send(build_select_mixer_json("next"));
-    }
+    if (ev.enc2_long)   handle_btn("enc2", "long");
+    if (ev.enc2_double) handle_btn("enc2", "double");
 
-    if (ev.sw1_long || ev.sw2_long) handle_switch_long();
-    if (ev.sw1_short) handle_switch_short(true);
-    if (ev.sw2_short) handle_switch_short(false);
+    if (ev.sw1_short)  handle_btn("sw1", "short");
+    if (ev.sw1_long)   handle_btn("sw1", "long");
+    if (ev.sw1_double) handle_btn("sw1", "double");
+
+    if (ev.sw2_short)  handle_btn("sw2", "short");
+    if (ev.sw2_long)   handle_btn("sw2", "long");
+    if (ev.sw2_double) handle_btn("sw2", "double");
 
     ui_loop();
 }

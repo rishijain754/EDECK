@@ -53,15 +53,75 @@ struct SlotConfig {
     bool has_bitmap     = false;
 };
 
+enum class OledLayout : uint8_t {
+    IconLabel = 0,
+    BigValue,
+    HSlider,
+    VBar,
+    List,
+    Grid2
+};
+
+enum class OledTheme : uint8_t {
+    Minimal = 0,
+    Bold,
+    Retro,
+    Compact
+};
+
+inline OledLayout str_to_layout(const char* s) {
+    if (!s) return OledLayout::IconLabel;
+    if (strcmp(s, "big_value") == 0) return OledLayout::BigValue;
+    if (strcmp(s, "h_slider") == 0)  return OledLayout::HSlider;
+    if (strcmp(s, "v_bar") == 0)     return OledLayout::VBar;
+    if (strcmp(s, "list") == 0)      return OledLayout::List;
+    if (strcmp(s, "grid_2") == 0)    return OledLayout::Grid2;
+    return OledLayout::IconLabel;
+}
+
+inline OledTheme str_to_theme(const char* s) {
+    if (!s) return OledTheme::Minimal;
+    if (strcmp(s, "bold") == 0)    return OledTheme::Bold;
+    if (strcmp(s, "retro") == 0)   return OledTheme::Retro;
+    if (strcmp(s, "compact") == 0) return OledTheme::Compact;
+    return OledTheme::Minimal;
+}
+
+struct DisplayConfig {
+    OledTheme theme      = OledTheme::Minimal;
+    OledLayout layout1   = OledLayout::IconLabel;
+    OledLayout layout2   = OledLayout::IconLabel;
+    bool invert1         = false;
+    bool invert2         = false;
+    uint16_t overlay_ms  = 1500;
+    uint16_t dim_sec     = 45;
+    uint16_t off_sec     = 180;
+    bool pixel_shift     = true;
+};
+
+struct InputTuning {
+    uint16_t debounce_ms = 20;
+    uint16_t long_ms     = 600;
+    uint16_t dbl_ms      = 300;
+    uint8_t enc1_step    = 2;
+    uint8_t enc2_step    = 2;
+    bool enc1_invert     = false;
+    bool enc2_invert     = false;
+    bool enc_accel       = true;
+};
+
 struct DeckState {
     DeckMode mode        = DeckMode::Mixer;
     bool manual          = false;
     ChannelState enc1    = {"master", "Master", 50, false, "speaker"};
     ChannelState enc2    = {"mic", "Mic", 50, false, "mic"};
     SlotConfig slots[static_cast<size_t>(DeckMode::COUNT)][2];
+    DisplayConfig disp_cfg;
+    InputTuning input_cfg;
     int mixer_index      = 0;
     int mixer_count      = 0;
     bool ws_connected    = false;
+    bool usb_connected   = false;
     bool wifi_connected  = false;
     char pc_host[64]     = "";
 };
@@ -72,6 +132,8 @@ enum class InboundMsgType : uint8_t {
     VolUpdate,
     MixerList,
     SlotConfig,
+    DisplayCfg,
+    InputCfg,
     Pong
 };
 
@@ -79,11 +141,15 @@ enum class InboundMsgType : uint8_t {
 // Outbound JSON Builders (ESP32 -> PC)
 // ============================================================================
 
-inline String build_hello_json(const char* device, const char* fw) {
+inline String build_hello_json(const char* device, const char* fw, uint32_t free_heap = 0) {
     JsonDocument doc;
     doc["type"] = "hello";
     doc["device"] = device;
     doc["fw"] = fw;
+    doc["proto"] = 2;
+    if (free_heap > 0) {
+        doc["free_heap"] = free_heap;
+    }
     String out;
     serializeJson(doc, out);
     return out;
@@ -273,24 +339,74 @@ inline bool parse_inbound_json(const uint8_t* payload, size_t len, InboundMsgTyp
                 JsonObjectConst m = mixers[active].as<JsonObjectConst>();
                 if (!m.isNull()) {
                     if (m["id"].is<const char*>()) {
-                        copy_str(state.enc1.id, sizeof(state.enc1.id), m["id"], state.enc1.id);
+                        copy_str(state.enc2.id, sizeof(state.enc2.id), m["id"], state.enc2.id);
                     }
                     if (m["name"].is<const char*>()) {
-                        copy_str(state.enc1.label, sizeof(state.enc1.label), m["name"], state.enc1.label);
+                        copy_str(state.enc2.label, sizeof(state.enc2.label), m["name"], state.enc2.label);
                     }
                     if (m["value"].is<int>()) {
-                        state.enc1.value = static_cast<uint8_t>(constrain(m["value"].as<int>(), 0, 100));
+                        state.enc2.value = static_cast<uint8_t>(constrain(m["value"].as<int>(), 0, 100));
                     }
                     if (m["muted"].is<bool>()) {
-                        state.enc1.muted = m["muted"].as<bool>();
+                        state.enc2.muted = m["muted"].as<bool>();
                     }
                     if (m["icon"].is<const char*>()) {
-                        copy_str(state.enc1.icon, sizeof(state.enc1.icon), m["icon"], state.enc1.icon);
+                        copy_str(state.enc2.icon, sizeof(state.enc2.icon), m["icon"], state.enc2.icon);
                     }
-                    updated_channel = 1;
+                    updated_channel = 2;
                 }
             }
         }
+        return true;
+    }
+
+    if (strcmp(type, "display_cfg") == 0) {
+        out_type = InboundMsgType::DisplayCfg;
+        if (doc["theme"].is<const char*>()) {
+            state.disp_cfg.theme = str_to_theme(doc["theme"]);
+        }
+        if (doc["layout1"].is<const char*>()) {
+            state.disp_cfg.layout1 = str_to_layout(doc["layout1"]);
+        }
+        if (doc["layout2"].is<const char*>()) {
+            state.disp_cfg.layout2 = str_to_layout(doc["layout2"]);
+        }
+        if (doc["invert1"].is<bool>()) state.disp_cfg.invert1 = doc["invert1"].as<bool>();
+        if (doc["invert2"].is<bool>()) state.disp_cfg.invert2 = doc["invert2"].as<bool>();
+        if (doc["overlay_ms"].is<int>()) {
+            state.disp_cfg.overlay_ms = static_cast<uint16_t>(constrain(doc["overlay_ms"].as<int>(), 500, 5000));
+        }
+        if (doc["dim_sec"].is<int>()) {
+            state.disp_cfg.dim_sec = static_cast<uint16_t>(constrain(doc["dim_sec"].as<int>(), 0, 3600));
+        }
+        if (doc["off_sec"].is<int>()) {
+            state.disp_cfg.off_sec = static_cast<uint16_t>(constrain(doc["off_sec"].as<int>(), 0, 7200));
+        }
+        if (doc["pixel_shift"].is<bool>()) state.disp_cfg.pixel_shift = doc["pixel_shift"].as<bool>();
+        updated_channel = 3;
+        return true;
+    }
+
+    if (strcmp(type, "input_cfg") == 0) {
+        out_type = InboundMsgType::InputCfg;
+        if (doc["debounce_ms"].is<int>()) {
+            state.input_cfg.debounce_ms = static_cast<uint16_t>(constrain(doc["debounce_ms"].as<int>(), 5, 100));
+        }
+        if (doc["long_ms"].is<int>()) {
+            state.input_cfg.long_ms = static_cast<uint16_t>(constrain(doc["long_ms"].as<int>(), 250, 3000));
+        }
+        if (doc["dbl_ms"].is<int>()) {
+            state.input_cfg.dbl_ms = static_cast<uint16_t>(constrain(doc["dbl_ms"].as<int>(), 120, 800));
+        }
+        if (doc["enc1_step"].is<int>()) {
+            state.input_cfg.enc1_step = static_cast<uint8_t>(constrain(doc["enc1_step"].as<int>(), 1, 20));
+        }
+        if (doc["enc2_step"].is<int>()) {
+            state.input_cfg.enc2_step = static_cast<uint8_t>(constrain(doc["enc2_step"].as<int>(), 1, 20));
+        }
+        if (doc["enc1_invert"].is<bool>()) state.input_cfg.enc1_invert = doc["enc1_invert"].as<bool>();
+        if (doc["enc2_invert"].is<bool>()) state.input_cfg.enc2_invert = doc["enc2_invert"].as<bool>();
+        if (doc["enc_accel"].is<bool>()) state.input_cfg.enc_accel = doc["enc_accel"].as<bool>();
         return true;
     }
 

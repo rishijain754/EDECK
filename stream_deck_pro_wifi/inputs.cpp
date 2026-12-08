@@ -128,12 +128,16 @@ IsrEncoder enc1;
 IsrEncoder enc2;
 #endif
 
+InputTuning active_tuning;
+
 struct DebouncedButton {
     uint8_t pin;
     bool last_raw;
     bool stable_state;
     uint32_t last_change_ms;
     uint32_t press_start_ms;
+    uint32_t pending_short_at;
+    bool pending_short;
     bool long_fired;
     bool chord_consumed;
 
@@ -145,13 +149,16 @@ struct DebouncedButton {
         stable_state = r;
         last_change_ms = millis();
         press_start_ms = 0;
+        pending_short_at = 0;
+        pending_short = false;
         long_fired = false;
         chord_consumed = false;
     }
 
-    void poll(bool allow_long, bool& out_short, bool& out_long) {
+    void poll(bool allow_long, bool& out_short, bool& out_long, bool& out_double) {
         out_short = false;
         out_long = false;
+        out_double = false;
 
         uint32_t now = millis();
         bool raw = (digitalRead(pin) == LOW); // active-low
@@ -161,7 +168,7 @@ struct DebouncedButton {
             last_change_ms = now;
         }
 
-        if ((now - last_change_ms) >= BTN_DEBOUNCE_MS) {
+        if ((now - last_change_ms) >= active_tuning.debounce_ms) {
             if (raw != stable_state) {
                 stable_state = raw;
                 if (stable_state) {
@@ -170,21 +177,58 @@ struct DebouncedButton {
                     chord_consumed = false;
                 } else {
                     if (!long_fired && !chord_consumed) {
-                        out_short = true;
+                        if (pending_short && (now - pending_short_at) <= active_tuning.dbl_ms) {
+                            pending_short = false;
+                            out_double = true;
+                        } else if (active_tuning.dbl_ms > 0) {
+                            pending_short = true;
+                            pending_short_at = now;
+                        } else {
+                            out_short = true;
+                        }
+                    } else {
+                        pending_short = false;
                     }
                     chord_consumed = false;
                 }
             }
         }
 
+        if (pending_short && !stable_state && (now - pending_short_at) > active_tuning.dbl_ms) {
+            pending_short = false;
+            out_short = true;
+        }
+
         if (allow_long && stable_state && !long_fired && !chord_consumed) {
-            if ((now - press_start_ms) >= BTN_LONG_PRESS_MS) {
+            if ((now - press_start_ms) >= active_tuning.long_ms) {
                 long_fired = true;
+                pending_short = false;
                 out_long = true;
             }
         }
     }
 };
+
+uint32_t enc1_last_ms = 0;
+uint32_t enc2_last_ms = 0;
+int32_t enc1_last_dir = 0;
+int32_t enc2_last_dir = 0;
+
+int32_t apply_enc_tuning(int32_t raw_delta, bool invert, uint32_t& last_ms, int32_t& last_dir) {
+    if (raw_delta == 0) return 0;
+    int32_t d = invert ? -raw_delta : raw_delta;
+    int32_t dir = (d > 0) ? 1 : -1;
+    uint32_t now = millis();
+    int32_t mult = 1;
+    if (active_tuning.enc_accel && dir == last_dir) {
+        uint32_t dt = now - last_ms;
+        if (dt <= 20) mult = 3;
+        else if (dt <= 50) mult = 2;
+    }
+    last_ms = now;
+    last_dir = dir;
+    return d * mult;
+}
 
 DebouncedButton btn_enc1;
 DebouncedButton btn_enc2;
@@ -214,22 +258,26 @@ void inputs_init() {
     btn_sw2.init(PIN_SW2);
 }
 
+void inputs_set_tuning(const InputTuning& tuning) {
+    active_tuning = tuning;
+}
+
 void inputs_poll(InputEvents& events) {
     events = InputEvents{};
 
 #if defined(USE_IDF5_PCNT) || defined(USE_ISR_ENCODER)
-    events.enc1_delta = enc1.read_detents();
-    events.enc2_delta = enc2.read_detents();
+    events.enc1_delta = apply_enc_tuning(enc1.read_detents(), active_tuning.enc1_invert, enc1_last_ms, enc1_last_dir);
+    events.enc2_delta = apply_enc_tuning(enc2.read_detents(), active_tuning.enc2_invert, enc2_last_ms, enc2_last_dir);
 #else
-    events.enc1_delta = read_encoder_detents(enc1, enc1_rem);
-    events.enc2_delta = read_encoder_detents(enc2, enc2_rem);
+    events.enc1_delta = apply_enc_tuning(read_encoder_detents(enc1, enc1_rem), active_tuning.enc1_invert, enc1_last_ms, enc1_last_dir);
+    events.enc2_delta = apply_enc_tuning(read_encoder_detents(enc2, enc2_rem), active_tuning.enc2_invert, enc2_last_ms, enc2_last_dir);
 #endif
 
-    btn_enc1.poll(true, events.enc1_short, events.enc1_long);
-    btn_enc2.poll(true, events.enc2_short, events.enc2_long);
+    btn_enc1.poll(true, events.enc1_short, events.enc1_long, events.enc1_double);
+    btn_enc2.poll(true, events.enc2_short, events.enc2_long, events.enc2_double);
 
-    btn_sw1.poll(true, events.sw1_short, events.sw1_long);
-    btn_sw2.poll(true, events.sw2_short, events.sw2_long);
+    btn_sw1.poll(true, events.sw1_short, events.sw1_long, events.sw1_double);
+    btn_sw2.poll(true, events.sw2_short, events.sw2_long, events.sw2_double);
 
     if (btn_sw1.stable_state && btn_sw2.stable_state &&
         !btn_sw1.chord_consumed && !btn_sw2.chord_consumed) {
@@ -240,6 +288,8 @@ void inputs_poll(InputEvents& events) {
             events.sw_both_pressed = true;
             btn_sw1.chord_consumed = true;
             btn_sw2.chord_consumed = true;
+            btn_sw1.pending_short = false;
+            btn_sw2.pending_short = false;
         }
     }
 }

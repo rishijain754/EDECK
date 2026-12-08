@@ -9,8 +9,18 @@
 
 namespace {
 
-constexpr uint32_t VOL_OVERLAY_MS = 1500;
 constexpr uint8_t MODE_LIST_COUNT = 3;
+constexpr uint32_t PIXEL_SHIFT_MS = 30000;
+
+uint16_t active_overlay_ms = 1500;
+uint16_t active_dim_sec    = 45;
+uint16_t active_off_sec    = 180;
+bool active_pixel_shift    = true;
+bool oled_is_dimmed        = false;
+bool oled_is_off           = false;
+uint32_t last_activity_ms  = 0;
+uint32_t last_shift_ms     = 0;
+uint8_t shift_phase        = 0;
 
 struct ModeItem {
     const char* name;
@@ -344,30 +354,87 @@ void apply_vol_widgets(ScreenWidgets& w, const ChannelState& ch) {
     }
 }
 
-void update_idle_screen(ScreenWidgets& w, const DeckState& state, uint8_t slot_idx) {
+void oled_set_power(bool on, uint8_t contrast) {
+    auto apply_cmd = [&](Adafruit_SSD1306& oled) {
+        oled.ssd1306_command(on ? SSD1306_DISPLAYON : SSD1306_DISPLAYOFF);
+        if (on) {
+            oled.ssd1306_command(SSD1306_SETCONTRAST);
+            oled.ssd1306_command(contrast);
+        }
+    };
+    apply_cmd(oled1);
+    apply_cmd(oled2);
+}
+
+void apply_theme_and_layout(ScreenWidgets& w, Adafruit_SSD1306& oled, OledTheme theme, OledLayout layout, bool invert, const ChannelState& ch, bool has_bmp) {
+    oled.invertDisplay(invert);
+
+    // Theme styling
+    const lv_font_t* lbl_font = &lv_font_montserrat_12;
+    uint8_t border_w = 0;
+    uint16_t icon_zoom = has_bmp ? 256 : 512;
+    if (theme == OledTheme::Bold) {
+        lbl_font = &lv_font_montserrat_14;
+        border_w = 1;
+    } else if (theme == OledTheme::Retro) {
+        lbl_font = &lv_font_unscii_8;
+        border_w = 1;
+    } else if (theme == OledTheme::Compact) {
+        lbl_font = &lv_font_montserrat_10;
+        icon_zoom = has_bmp ? 192 : 256;
+    }
+
+    lv_obj_set_style_border_width(w.idle_cont, border_w, 0);
+    lv_obj_set_style_border_color(w.idle_cont, lv_color_white(), 0);
+    lv_obj_set_style_text_font(w.slot_lbl, lbl_font, 0);
+
+    // Layout mode: BigValue / HSlider / VBar reuse vol_cont; IconLabel / Grid2 / List use idle_cont
+    if (layout == OledLayout::BigValue || layout == OledLayout::HSlider || layout == OledLayout::VBar) {
+        lv_obj_clear_flag(w.slot_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(w.slot_icon, LV_OBJ_FLAG_HIDDEN);
+        char val_str[16];
+        if (ch.muted) {
+            snprintf(val_str, sizeof(val_str), "MUTED");
+        } else {
+            snprintf(val_str, sizeof(val_str), "%u%%", ch.value);
+        }
+        lv_label_set_text(w.slot_lbl, val_str);
+        lv_obj_set_style_text_font(w.slot_lbl, &lv_font_montserrat_16, 0);
+        lv_obj_align(w.slot_lbl, LV_ALIGN_CENTER, 0, 2);
+    } else {
+        lv_obj_clear_flag(w.slot_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_img_set_zoom(w.slot_icon, icon_zoom);
+        lv_obj_align(w.slot_icon, LV_ALIGN_TOP_MID, 0, has_bmp ? 6 : 14);
+        lv_obj_align(w.slot_lbl, LV_ALIGN_BOTTOM_MID, 0, -3);
+    }
+}
+
+void update_idle_screen(ScreenWidgets& w, Adafruit_SSD1306& oled, const DeckState& state, uint8_t slot_idx) {
     const SlotConfig& sc = state.slots[static_cast<size_t>(state.mode)][slot_idx];
 
     lv_label_set_text(w.idle_mode, mode_short_tag(state.mode));
     if (slot_idx == 0) {
         lv_label_set_text(w.idle_badge, "S1");
     } else {
-        lv_label_set_text(w.idle_badge, state.ws_connected ? "BT:OK" : "BT:--");
+        const char* conn = state.usb_connected ? "USB" : (state.ws_connected ? "BLE" : "--");
+        lv_label_set_text(w.idle_badge, conn);
     }
 
     if (sc.has_bitmap) {
         memcpy(w.custom_bmp, sc.bitmap, 128);
         lv_img_set_src(w.slot_icon, &w.custom_dsc);
-        lv_img_set_zoom(w.slot_icon, 256);
-        lv_obj_align(w.slot_icon, LV_ALIGN_TOP_MID, 0, 6);
         lv_obj_invalidate(w.slot_icon);
     } else {
         lv_img_set_src(w.slot_icon, default_slot_icon(state.mode, slot_idx));
-        lv_img_set_zoom(w.slot_icon, 512);
-        lv_obj_align(w.slot_icon, LV_ALIGN_TOP_MID, 0, 14);
     }
 
     const char* lbl = (sc.label[0] != '\0') ? sc.label : default_slot_label(state.mode, slot_idx);
     lv_label_set_text(w.slot_lbl, lbl);
+
+    OledLayout layout = (slot_idx == 0) ? state.disp_cfg.layout1 : state.disp_cfg.layout2;
+    bool invert = (slot_idx == 0) ? state.disp_cfg.invert1 : state.disp_cfg.invert2;
+    const ChannelState& ch = (slot_idx == 0) ? state.enc1 : state.enc2;
+    apply_theme_and_layout(w, oled, state.disp_cfg.theme, layout, invert, ch, sc.has_bitmap);
 }
 
 void show_active_layer(ScreenWidgets& w) {
@@ -397,11 +464,23 @@ void ui_init() {
 
     build_screen_widgets(disp1, scr1, true);
     build_screen_widgets(disp2, scr2, false);
+    last_activity_ms = millis();
+    last_shift_ms = last_activity_ms;
+}
+
+void ui_wake() {
+    last_activity_ms = millis();
+    if (oled_is_off || oled_is_dimmed) {
+        oled_is_off = false;
+        oled_is_dimmed = false;
+        oled_set_power(true, 0xCF);
+    }
 }
 
 void ui_loop() {
+    uint32_t now = millis();
+
     if (!mode_select_active) {
-        uint32_t now = millis();
         if (scr1.vol_overlay_active && static_cast<int32_t>(now - scr1.vol_overlay_until) >= 0) {
             scr1.vol_overlay_active = false;
             show_active_layer(scr1);
@@ -411,12 +490,36 @@ void ui_loop() {
             show_active_layer(scr2);
         }
     }
+
+    uint32_t idle_ms = now - last_activity_ms;
+    if (active_off_sec > 0 && !oled_is_off && idle_ms >= static_cast<uint32_t>(active_off_sec) * 1000UL) {
+        oled_is_off = true;
+        oled_set_power(false, 0x00);
+    } else if (active_dim_sec > 0 && !oled_is_off && !oled_is_dimmed && idle_ms >= static_cast<uint32_t>(active_dim_sec) * 1000UL) {
+        oled_is_dimmed = true;
+        oled_set_power(true, 0x10);
+    }
+
+    if (active_pixel_shift && !oled_is_off && (now - last_shift_ms) >= PIXEL_SHIFT_MS) {
+        last_shift_ms = now;
+        shift_phase = (shift_phase + 1) & 3;
+        int16_t dx = (shift_phase == 1 || shift_phase == 2) ? 1 : 0;
+        int16_t dy = (shift_phase == 2 || shift_phase == 3) ? 1 : 0;
+        lv_obj_set_pos(scr1.idle_cont, dx, dy);
+        lv_obj_set_pos(scr2.idle_cont, dx, dy);
+    }
+
     lv_timer_handler();
 }
 
 void ui_update_state(const DeckState& state) {
-    update_idle_screen(scr1, state, 0);
-    update_idle_screen(scr2, state, 1);
+    active_overlay_ms = state.disp_cfg.overlay_ms;
+    active_dim_sec = state.disp_cfg.dim_sec;
+    active_off_sec = state.disp_cfg.off_sec;
+    active_pixel_shift = state.disp_cfg.pixel_shift;
+
+    update_idle_screen(scr1, oled1, state, 0);
+    update_idle_screen(scr2, oled2, state, 1);
     apply_vol_widgets(scr1, state.enc1);
     apply_vol_widgets(scr2, state.enc2);
     show_active_layer(scr1);
@@ -430,7 +533,7 @@ void ui_show_volume_overlay(uint8_t channel, const DeckState& state) {
 
     apply_vol_widgets(w, ch);
     w.vol_overlay_active = true;
-    w.vol_overlay_until = millis() + VOL_OVERLAY_MS;
+    w.vol_overlay_until = millis() + active_overlay_ms;
     show_active_layer(w);
 }
 

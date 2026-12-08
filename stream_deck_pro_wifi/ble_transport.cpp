@@ -1,5 +1,6 @@
 #include "ble_transport.h"
 #include "ui_lvgl.h"
+#include "inputs.h"
 
 #define HAS_NIMBLE 1
 #include <NimBLEDevice.h>
@@ -144,6 +145,9 @@ void ble_transport_init(DeckState&) {
     advertising->addServiceUUID(hid_device->getHidService()->getUUID());
     advertising->setName(BLE_DEVICE_NAME);
     advertising->enableScanResponse(true);
+    NimBLEAdvertisementData scan_resp;
+    scan_resp.setCompleteServices(NimBLEUUID(NUS_SERVICE_UUID));
+    advertising->setScanResponseData(scan_resp);
 #else
     advertising->setAppearance(HID_KEYBOARD);
     advertising->addServiceUUID(hid_device->hidService()->getUUID());
@@ -170,7 +174,7 @@ void ble_transport_loop(DeckState& state) {
 
     if (ble_connected && need_hello) {
         need_hello = false;
-        ble_transport_send(build_hello_json("stream-deck-pro-s3", "1.1.0"));
+        ble_transport_send(build_hello_json("stream-deck-pro-s3", "1.2.0", ESP.getFreeHeap()));
     }
 
     String lines;
@@ -204,7 +208,9 @@ void ble_transport_loop(DeckState& state) {
                 state,
                 updated_ch
             )) {
-            if (msg_type != InboundMsgType::Pong) {
+            if (msg_type == InboundMsgType::InputCfg) {
+                inputs_set_tuning(state.input_cfg);
+            } else if (msg_type != InboundMsgType::Pong) {
                 ui_update_state(state);
             }
         }
